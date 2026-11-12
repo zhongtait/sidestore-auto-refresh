@@ -812,7 +812,9 @@ enum LiveContainerAutoRefreshScheduler {
             // This is a conservative scheduling policy, not a claim that an unknown
             // authentication retryability has become false in the authoritative error.
             let requiresExplicitRetry = structured?.retryable == false || structured?.stage == .authentication || structured?.code == .cancelled
-            if defaults.string(forKey: uncertainMutationKey) == nil,
+            let frequency = defaults.string(forKey: frequencyKey) ?? "interval"
+            if frequency == "interval",
+               defaults.string(forKey: uncertainMutationKey) == nil,
                !requiresExplicitRetry,
                !(error is CancellationError), !LiveContainerRefreshPolicy.isUserActionFailure(nsError),
                let delay = LiveContainerRefreshPolicy.retryDelay(failureCount: count) {
@@ -843,10 +845,15 @@ enum LiveContainerAutoRefreshScheduler {
             Task { @MainActor in
                 let count = defaults.integer(forKey: retryCountKey) + 1
                 defaults.set(count, forKey: retryCountKey)
-                if defaults.string(forKey: uncertainMutationKey) == nil,
+                let frequency = defaults.string(forKey: frequencyKey) ?? "interval"
+                if frequency == "interval",
+                   defaults.string(forKey: uncertainMutationKey) == nil,
                    let delay = LiveContainerRefreshPolicy.retryDelay(failureCount: count) {
                     defaults.set(Date().addingTimeInterval(delay), forKey: nextRetryKey)
-                } else { defaults.set(true, forKey: retryExhaustedKey) }
+                } else {
+                    defaults.removeObject(forKey: nextRetryKey)
+                    defaults.set(true, forKey: retryExhaustedKey)
+                }
                 let detail = "iOS ended the background execution window; refresh was not verified."
                 if let id = activeRun?.uuidString ?? defaults.string(forKey: activeRunKey) {
                     let failure = CombinedFailure(operation: "refresh", stage: .refreshVerification,
@@ -973,8 +980,17 @@ enum LiveContainerAutoRefreshScheduler {
             return
         }
         observeMissedDeadline(now: Date())
-        guard defaults.bool(forKey: enabledKey), defaults.object(forKey: earliestEligibleKey) != nil,
-              compactWorkIsDue(now: Date()) else { return }
+        guard defaults.bool(forKey: enabledKey) else { return }
+        let now = Date()
+        let lastSuccess = defaults.object(forKey: lastSuccessfulKey) as? Date
+        let profileExpiration: Date? = lastSuccess == nil ? (try? LiveContainerHostProfile.read(
+            at: Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision"),
+            expectedBundleID: Bundle.main.bundleIdentifier ?? ""))?.expiration : nil
+        guard LiveContainerRefreshPolicy.isLaunchRefreshDue(
+            now: now,
+            lastSuccess: lastSuccess,
+            profileExpiration: profileExpiration
+        ), compactWorkIsDue(now: now) else { return }
         Task { @MainActor in await execute(source: "launch_or_resume") }
     }
 
@@ -1024,10 +1040,13 @@ enum LiveContainerAutoRefreshScheduler {
         let now = Date()
         observeMissedDeadline(now: now)
         var deadline = defaults.object(forKey: deadlineKey) as? Date
+        let frequency = defaults.string(forKey: frequencyKey) ?? "interval"
+        let shouldAdvanceExhausted = defaults.bool(forKey: retryExhaustedKey) &&
+            (frequency != "interval" || (deadline ?? now) < now)
         if deadline == nil || deadline == (defaults.object(forKey: satisfiedDeadlineKey) as? Date) ||
-            (defaults.bool(forKey: retryExhaustedKey) && (deadline ?? now) < now) {
+            shouldAdvanceExhausted {
             let advancingExistingWindow = deadline != nil
-            deadline = nextDate(after: now)
+            deadline = nextDate(after: max(now, deadline ?? now))
             defaults.set(deadline, forKey: deadlineKey)
             // Initial schedule creation must not erase a just-recorded failure/backoff.
             if advancingExistingWindow {
@@ -1063,8 +1082,8 @@ enum LiveContainerAutoRefreshScheduler {
                 catch { record(source: "scheduler", result: "bgapprefresh_submit_failed", detail: error.localizedDescription) }
             }
         }
-        if #available(iOS 26.1, *), deadline > now {
-            Task { @MainActor in await LiveContainerAutoRefreshAlarmProvider.scheduleIfAvailable(deadline: deadline) }
+        if #available(iOS 26.1, *), defaults.bool(forKey: alarmScheduledKey) {
+            LiveContainerAutoRefreshAlarmProvider.cancelIfAvailable()
         }
     }
 

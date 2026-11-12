@@ -386,13 +386,13 @@ fileprivate enum LCEmbeddedSharedKeychain {
             let scope = keychainGroup == V3SecretHandoff.sharedKeychainGroupName ? "shared" : "process"
             debugLog("[LC_KEYCHAIN] GROUP_SELECTED service=\(service) scope=\(scope)")
             return KeychainAccess.Keychain(service: service, accessGroup: keychainGroup)
-                .accessibility(.afterFirstUnlock).synchronizable(true)
+                .accessibility(.afterFirstUnlock).synchronizable(false)
         }
         note("configuration", status: -34018)
         // A client is required by existing upstream certificate APIs; auth
         // reads/writes below fail closed until configuration is available.
         return KeychainAccess.Keychain(service: service)
-            .accessibility(.afterFirstUnlock).synchronizable(true)
+            .accessibility(.afterFirstUnlock).synchronizable(false)
     }
 
     static func prepare(_ client: KeychainAccess.Keychain) {
@@ -416,7 +416,7 @@ fileprivate enum LCEmbeddedSharedKeychain {
         // Exact SideStore service only; securityd limits results to groups this
         // process is already entitled to. Never scan other apps' services.
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service, kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecAttrService as String: service, kSecAttrSynchronizable as String: kCFBooleanFalse,
             kSecMatchLimit as String: kSecMatchLimitAll, kSecReturnAttributes as String: true,
             kSecReturnData as String: true, kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
         if let key { query[kSecAttrAccount as String] = key }
@@ -772,7 +772,7 @@ fileprivate enum LCEmbeddedSharedKeychain {
                 // viewDeveloper authentication and the following fetchTeams.
                 // A coherent full migration above already preserves both keys.
                 let legacy = KeychainAccess.Keychain(service: service)
-                    .accessibility(.afterFirstUnlock).synchronizable(true)
+                    .accessibility(.afterFirstUnlock).synchronizable(false)
                 data = try legacy.getData(key)
             }
             if ready { note("migration", status: 0) }
@@ -1090,7 +1090,7 @@ fileprivate enum LCEmbeddedSharedKeychain {
             var password = try client.getData("signingCertificatePassword")
             if marker == nil && data == nil && password == nil {
                 let legacy = KeychainAccess.Keychain(service: service)
-                    .accessibility(.afterFirstUnlock).synchronizable(true)
+                    .accessibility(.afterFirstUnlock).synchronizable(false)
                 data = try legacy.getData("signingCertificate")
                 password = try legacy.getData("signingCertificatePassword")
             }
