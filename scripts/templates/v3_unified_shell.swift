@@ -321,7 +321,7 @@ struct V3UnifiedTabs: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
-            } else if status.unresolvedRefreshRecoveryRunID != nil && !status.isAutoReconcilingLostRefresh {
+            } else if status.unresolvedRefreshRecoveryRunID != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("A previous refresh may still be running")
                         .font(.subheadline.weight(.semibold))
@@ -1399,31 +1399,9 @@ final class V3SideStoreStatusStore: ObservableObject {
             recoverySessionID: record.sessionID)
     }
 
-    @Published private(set) var isAutoReconcilingLostRefresh = false
-    private var orphanedRefreshRestartAttempts = 0
-
-    private func updateLocalHostRecoveryHold() {
-        let locallyUnresolved = unresolvedOperationRecovery != nil ||
-            unresolvedRefreshRecoveryRunID != nil || unresolvedRecoveryJournalUnreadable ||
-            unresolvedDirectRecovery != nil
-        V3ServiceBridge.shared.setHostRecoveryHold(locallyUnresolved)
-    }
-
-    private func clearReconciledRefreshState(runID: String) {
-        unresolvedRefreshRecoveryRunID = nil
-        updateLocalHostRecoveryHold()
-        let uncertainKey = "liveContainerAutoRefreshUncertainMutationRunID"
-        if let defaults = V3SharedAppGroup.sharedUserDefaults(),
-           defaults.string(forKey: uncertainKey) == runID {
-            defaults.removeObject(forKey: uncertainKey)
-        }
-        V3ServiceBridge.shared.retireReconciledRefreshService(runID: runID)
-    }
-
     func reconcileLostRefreshAfterDeviceCheck() {
-        guard let runID = unresolvedRefreshRecoveryRunID, !isAutoReconcilingLostRefresh else { return }
-        isAutoReconcilingLostRefresh = true
-        Task { @MainActor in
+        guard let runID = unresolvedRefreshRecoveryRunID else { return }
+        Task {
             do {
                 let reply = try await V3ServiceBridge.shared.request(operation: "refreshAdmissionReconcile",
                     target: runID, payload: ["userConfirmed": true])
@@ -1433,52 +1411,12 @@ final class V3SideStoreStatusStore: ObservableObject {
                     throw CombinedFailure(operation: "refresh", stage: .command,
                         code: .staleResult, id: runID, retryable: false)
                 }
-                clearReconciledRefreshState(runID: runID)
+                V3ServiceBridge.shared.retireReconciledRefreshService(runID: runID)
+                unresolvedRefreshRecoveryRunID = nil
                 notice = "The refresh hold was cleared after your device check."
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                try? await V3ServiceBridge.shared.connect()
-                isAutoReconcilingLostRefresh = false
                 reload()
             } catch {
-                isAutoReconcilingLostRefresh = false
                 self.error = "SideStore could not clear the refresh hold. Reconnect and try again." + "\nError ID: SS-VERIFY-D003"
-            }
-        }
-    }
-
-    private func autoRestartOrphanedRefreshService() {
-        guard !isAutoReconcilingLostRefresh, orphanedRefreshRestartAttempts < 2 else { return }
-        orphanedRefreshRestartAttempts += 1
-        isAutoReconcilingLostRefresh = true
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            try? await V3ServiceBridge.shared.connect()
-            isAutoReconcilingLostRefresh = false
-            reload()
-        }
-    }
-
-    private func autoReconcileLostRefresh(runID: String) {
-        guard !isAutoReconcilingLostRefresh else { return }
-        isAutoReconcilingLostRefresh = true
-        Task { @MainActor in
-            do {
-                let reply = try await V3ServiceBridge.shared.request(operation: "refreshAdmissionReconcile",
-                    target: runID, payload: ["userConfirmed": true])
-                guard reply["runID"] as? String == runID,
-                      V3ServiceBridge.strictBool(reply["released"]) == true,
-                      V3ServiceBridge.strictBool(reply["reconciled"]) == true else {
-                    isAutoReconcilingLostRefresh = false
-                    return
-                }
-                clearReconciledRefreshState(runID: runID)
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                try? await V3ServiceBridge.shared.connect()
-                isAutoReconcilingLostRefresh = false
-                reload()
-            } catch {
-                // If silent auto-reconcile fails, unresolvedRefreshRecoveryRunID remains for manual retry
-                isAutoReconcilingLostRefresh = false
             }
         }
     }
@@ -1912,12 +1850,10 @@ final class V3SideStoreStatusStore: ObservableObject {
             if rejectedAsStale {
                 rejectedAsStale = true
             } else if V3SnapshotErrorPolicy.shouldMarkDisconnected(error) {
-                if !isAutoReconcilingLostRefresh {
-                    connected = false
-                    invalidateSetupFacts()
-                    requiresConnectionRetry = true
-                    present(error)
-                }
+                connected = false
+                invalidateSetupFacts()
+                requiresConnectionRetry = true
+                present(error)
             } else {
                 cancelled = true
             }
@@ -2004,13 +1940,7 @@ final class V3SideStoreStatusStore: ObservableObject {
     @discardableResult
     func accept(_ snapshot: [String: Any]) -> Bool {
         guard V3ServiceBridge.shared.statusReplyMayApply(snapshot) else {
-            if acceptRecoveryEvidence(snapshot) {
-                connected = true
-                return true
-            }
-            if V3ServiceBridge.shared.retireOrphanedRefreshServiceIfNeeded(snapshot) {
-                autoRestartOrphanedRefreshService()
-            }
+            _ = acceptRecoveryEvidence(snapshot)
             return false
         }
         guard let incomingIdentityStamp = snapshot["identityStamp"] as? String,
@@ -2068,10 +1998,7 @@ final class V3SideStoreStatusStore: ObservableObject {
            let runID = refresh["runID"] as? String,
            let ownerLost = V3ServiceBridge.strictBool(refresh["ownerLost"]),
            UUID(uuidString: runID)?.uuidString == runID {
-            if ownerLost {
-                unresolvedRefreshRecoveryRunID = runID
-                autoReconcileLostRefresh(runID: runID)
-            }
+            if ownerLost { unresolvedRefreshRecoveryRunID = runID }
             foundValidEvidence = true
         } else if snapshot.keys.contains("refreshRecovery") {
             unresolvedRefreshRecoveryRunID = nil
@@ -2163,9 +2090,6 @@ final class V3SideStoreStatusStore: ObservableObject {
            UUID(uuidString: runID)?.uuidString == runID {
             unresolvedRefreshRecoveryRunID = ownerLost ? runID : nil
             foundValidEvidence = true
-            if ownerLost {
-                autoReconcileLostRefresh(runID: runID)
-            }
         } else {
             unresolvedRefreshRecoveryRunID = nil
             if snapshot.keys.contains("refreshRecovery") { unreadable = true }
@@ -2189,14 +2113,6 @@ final class V3SideStoreStatusStore: ObservableObject {
             unresolvedRefreshRecoveryRunID != nil || unresolvedRecoveryJournalUnreadable ||
             unresolvedDirectRecovery != nil
         V3ServiceBridge.shared.setHostRecoveryHold(recoveryHold || locallyUnresolved)
-        if !recoveryHold && !locallyUnresolved,
-           let defaults = V3SharedAppGroup.sharedUserDefaults(),
-           defaults.string(forKey: "liveContainerAutoRefreshActiveRunID") == nil,
-           !defaults.bool(forKey: "liveContainerAutoRefreshHostHandoff"),
-           defaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID") != nil {
-            defaults.removeObject(forKey: "liveContainerAutoRefreshUncertainMutationRunID")
-            LiveContainerAutoRefreshScheduler.schedule()
-        }
     }
     private func rejectForUnresolvedRecovery() -> Bool {
         guard unresolvedOperationRecovery != nil || unresolvedRefreshRecoveryRunID != nil ||

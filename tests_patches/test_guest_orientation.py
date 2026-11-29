@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -157,7 +158,8 @@ class GuestOrientationPatchTests(unittest.TestCase):
         self.assertIn("safeSwizzle(UIWindowScene.class, @selector(requestGeometryUpdateWithPreferences:errorHandler:)", hooks_content)
         self.assertIn("addOrSwizzleMethod(UIDevice.class, @selector(setOrientation:)", hooks_content)
         self.assertIn("safeSwizzle(UIApplication.class, @selector(supportedInterfaceOrientationsForWindow:)", hooks_content)
-        self.assertIn("safeSwizzle(UIViewController.class, @selector(supportedInterfaceOrientations)", hooks_content)
+        self.assertIn("LCWrapOwnSupportedOrientations(UIViewController.class);", hooks_content)
+        self.assertNotIn("@selector(supportedInterfaceOrientations), @selector(hook_supportedInterfaceOrientations)", hooks_content)
         self.assertNotIn("addOrSwizzleMethod(UIViewController.class, @selector(supportedInterfaceOrientations)", hooks_content)
         self.assertIn("LCApplyDynamicOrientation(UIInterfaceOrientationLandscapeLeft);", hooks_content)
         self.assertIn("else if (hasLandscape && hasPortrait && LCDynamicOrientationActive)", hooks_content)
@@ -165,7 +167,15 @@ class GuestOrientationPatchTests(unittest.TestCase):
         self.assertIn("LCGuestSupportedOrientationsFromInfoPlist", hooks_content)
         self.assertIn("LCInstallWKWebViewOrientationBridge", hooks_content)
         self.assertIn("lcOrientationBridge", hooks_content)
-        self.assertIn("LCHookSupportedOrientationsIMP", hooks_content)
+        self.assertNotIn("LCHookSupportedOrientationsIMP", hooks_content)
+        # Window scene hooks stay with upstream hook_setDelegate:; a second exchange would undo them.
+        for selector in ("makeKeyAndVisible", "makeKeyWindow", "resignKeyWindow", "setHidden:"):
+            self.assertNotIn(f"safeSwizzle(UIWindow.class, @selector({selector})", hooks_content)
+        self.assertIn("if (!NSUserDefaults.isSideStore) {", hooks_content)
+        self.assertIn("[delegate application:self supportedInterfaceOrientationsForWindow:window]", hooks_content)
+        self.assertIn("[self hook_setAutorotates:autorotates forceUpdateInterfaceOrientation:force];", hooks_content)
+        self.assertIn("return NSUserDefaults.isLiveProcess ? UIInterfaceOrientationUnknown : LCOrientationLock;", hooks_content)
+        self.assertIn("if (![scene isKindOfClass:UIWindowScene.class]) continue;", hooks_content)
         self.assertNotIn("swizzle(UIViewController.class, @selector(__supportedInterfaceOrientations)", hooks_content)
         self.assertIn("[self isKindOfClass:UIAlertController.class]", hooks_content)
 
@@ -204,11 +214,105 @@ class GuestOrientationPatchTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             patch.patch_all(self.root)
 
+    def test_verify_rejects_double_window_exchange(self):
+        patch.patch_all(self.root)
+        doubled = self.guest_hooks.read_text(encoding="utf-8").replace(
+            "    if (!NSUserDefaults.isSideStore) {\n",
+            "    if (!NSUserDefaults.isSideStore) {\n"
+            "        swizzle(UIWindow.class, @selector(makeKeyAndVisible), @selector(hook_makeKeyAndVisible));\n"
+            "        swizzle(UIWindow.class, @selector(makeKeyAndVisible), @selector(hook_makeKeyAndVisible));\n", 1)
+        self.guest_hooks.write_text(doubled, encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            patch.verify(self.root)
+
     def test_cli_invocation(self):
         script_path = ROOT / "scripts" / "patch_guest_orientation.py"
         result = subprocess.run([sys.executable, str(script_path), str(self.root)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, f"CLI invocation failed: {result.stderr}")
         self.assertIn("Successfully applied dynamic orientation engine patch", result.stdout)
+
+
+WRAPPER_HARNESS = r"""
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+
+typedef NSUInteger UIInterfaceOrientationMask;
+static BOOL LCTestForced = NO;
+static BOOL LCForcedOrientationMask(UIInterfaceOrientationMask *mask) {
+    if (!LCTestForced) return NO;
+    *mask = 24;
+    return YES;
+}
+
+@interface UIViewController : NSObject
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations;
+@end
+@implementation UIViewController
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return 2; }
+@end
+
+static int depth = 0, maxDepth = 0;
+@interface Base : UIViewController
+@end
+@implementation Base
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    if (++depth > maxDepth) maxDepth = depth;
+    if (depth > 50) { depth--; return 0; }
+    UIInterfaceOrientationMask mask = [super supportedInterfaceOrientations] | 4;
+    depth--;
+    return mask;
+}
+@end
+@interface Sub : Base
+@end
+@implementation Sub
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return [super supportedInterfaceOrientations] | 8; }
+@end
+@interface Leaf : Sub
+@end
+@implementation Leaf
+@end
+
+__WRAPPER__
+
+int main(void) {
+    @autoreleasepool {
+        LCWrapOwnSupportedOrientations(UIViewController.class);
+        Leaf *leaf = [Leaf new];
+        LCEnsureViewControllerOrientationSwizzled((UIViewController *)leaf);
+        LCEnsureViewControllerOrientationSwizzled((UIViewController *)leaf);
+        UIInterfaceOrientationMask normal = [leaf supportedInterfaceOrientations];
+        LCTestForced = YES;
+        UIInterfaceOrientationMask forcedLeaf = [leaf supportedInterfaceOrientations];
+        UIInterfaceOrientationMask forcedBase = [[UIViewController new] supportedInterfaceOrientations];
+        printf("%lu %lu %lu %d\n", (unsigned long)normal, (unsigned long)forcedLeaf,
+               (unsigned long)forcedBase, maxDepth);
+    }
+    return 0;
+}
+"""
+
+
+class OrientationWrapperBehaviorTests(unittest.TestCase):
+    """Compile the shipped wrapper against stand-in classes (no UIKit needed)."""
+
+    def test_overrides_calling_super_do_not_recurse(self):
+        clang = shutil.which("clang")
+        if not clang:
+            self.skipTest("clang is required for the orientation wrapper harness")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "harness.m"
+            binary = Path(tmp) / "harness"
+            source.write_text(WRAPPER_HARNESS.replace("__WRAPPER__", patch.ORIENTATION_WRAPPER), encoding="utf-8")
+            built = subprocess.run([clang, "-fobjc-arc", "-Wall", "-Werror", "-framework", "Foundation",
+                                    str(source), "-o", str(binary)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            output = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout.split()
+        normal, forced_leaf, forced_base, max_depth = (int(value) for value in output)
+        self.assertEqual(normal, 2 | 4 | 8)
+        self.assertEqual(max_depth, 1, "an override calling super re-entered itself")
+        self.assertEqual(forced_leaf, 24)
+        self.assertEqual(forced_base, 24)
 
 
 if __name__ == "__main__":

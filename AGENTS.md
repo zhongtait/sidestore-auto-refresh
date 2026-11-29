@@ -1,0 +1,40 @@
+# Notes for agents
+
+## How the IPA is built (`.github/workflows/package-ipa.yml`)
+- `scripts/patch_*.py` are applied to `NRG-Wardog/LiveContainer@5d2498d4dfffa14c031ca1481ab9f3417bfccc3f`
+  (the LiveContainer commit the official v6.0.1 IPA was built from).
+- Only `TweakLoader.dylib`, `LiveContainerSwiftUI` and `SideStoreSupport` are rebuilt and swapped into the
+  official v6.0.1 IPA. The embedded SideStore service (`SideStoreApp.framework/SideStore`), the host
+  bundle's string catalog and `scripts/templates/` are NOT used by this build.
+  - Service-side behaviour can only be changed from `SideStoreSupport` code that runs inside the service
+    process (e.g. `installSideStoreHooks` in `SideStoreSupport/SideStoreHooks.m`).
+  - New UI strings are not in the catalog: `V3LocalizedText` would show "Some details are unavailable…".
+    Render them verbatim with inline zh-Hans / zh-Hant / English copy (labels must match the catalog,
+    e.g. zh-Hant 「帳號與簽署」「應用程式與資料」).
+- The SideStore service source lives in `NRG-Wardog/SideStore` (`AltStore/AppDelegate.swift`,
+  `AltStore/Core/Components/Keychain.swift`). It stores its Keychain items through KeychainAccess with
+  `.synchronizable(true)`. `patch_signing_state_reset.py` keeps the `com.kdt.livecontainer*` items
+  device-local (multi-device installs): it copies settled synchronizable items to local copies, then
+  rewrites SecItem calls. Never delete synchronizable items (the deletion reaches the user's other devices),
+  and never stop the rewrite without migrating the local items back.
+
+## Integrity manifest
+`package-ipa.yml` and `tests/test_repository.py` are listed in `ci/contracts/integrity/manifest.json`.
+After editing either file, update its sha256 there and then `MANIFEST_SHA256` in
+`ci/contracts/integrity/verify.py` (sha256 of the manifest bytes), and run
+`python3 -B ci/contracts/integrity/verify.py`.
+
+## Verification
+- Patch unit tests (also run by the workflow; the Objective-C/Swift harnesses need clang/swiftc):
+  `python3 -m unittest discover -s tests_patches -p 'test_*.py'`
+- Fork CI checks: `python3 -B ci/contracts/integrity/verify.py` and
+  `python3 -B -m unittest discover -s tests/ci/integrity -p 'test_*.py'`
+- Anchor check against the pinned source (temporary worktree, workflow order):
+  ```
+  git -C ../LiveContainer worktree add --detach /tmp/lc-pinned 5d2498d4dfffa14c031ca1481ab9f3417bfccc3f
+  for s in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock \
+           patch_anisette_autosync patch_cert_export_guidance patch_signing_state_reset; do
+    python3 scripts/$s.py /tmp/lc-pinned; done
+  git -C ../LiveContainer worktree remove --force /tmp/lc-pinned
+  ```
+- No iOS SDK is installed locally; the full build only runs in GitHub Actions.

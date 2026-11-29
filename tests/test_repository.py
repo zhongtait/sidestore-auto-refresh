@@ -34,6 +34,11 @@ LIVE_CONTAINER_SCRIPTS = {
     "patch_refresh_result_bridge.py",
 }
 EMBEDDED_KEYCHAIN_SCRIPT = "patch_embedded_keychain.py"
+# Fork-owned patches applied by .github/workflows/package-ipa.yml and tested in tests_patches.
+FORK_PATCH_SCRIPTS = {
+    "patch_guest_orientation.py", "patch_launch_refresh_policy.py", "patch_refresh_recovery_deadlock.py",
+    "patch_anisette_autosync.py", "patch_cert_export_guidance.py", "patch_signing_state_reset.py",
+}
 
 _SENSITIVE_ARTIFACT_SUFFIXES = {".p12", ".pfx", ".der", ".pem", ".key"}
 _SENSITIVE_NAMES = re.compile(
@@ -175,7 +180,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertTrue(WORKFLOW.is_file())
         self.assertEqual(
             {path.name for path in SCRIPTS.glob("*.py")},
-                REQUIRED_SCRIPTS | LIVE_CONTAINER_SCRIPTS | {
+                REQUIRED_SCRIPTS | LIVE_CONTAINER_SCRIPTS | FORK_PATCH_SCRIPTS | {
                     'experiment_local_symbols.py', 'experiment_sidebackup_stabs.py', 'local_symbol_packaging.py', 'macho_local_symbol_guard.py', 'openssl_local_symbol_policy.py', 'optimize_openssl_local_candidate.py', 'optimize_sidebackup_candidate.py', 'optimize_unsigned_widget.py', 'patch_refresh_callback_admission.py', 'widget_local_symbols.py', 'widget_signature_policy.py',
                     "integration_contracts.py", "experiment_strip_stabs.py", "macho_stab_guard.py", "optimize_native_candidate.py",
                     "check_compiled_localization.py", "verify_candidate_ipa.py", "run_required_tests.py", "maintained_sources.py", "maintained_package_evidence.py", "verify_archive_symbols.py"},

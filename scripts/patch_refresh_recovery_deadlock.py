@@ -5,8 +5,14 @@ Fixes the silent deadlock when background refresh is interrupted or expired by i
 1. Updates V3RefreshAdmissionLease.isActive to require !ownerLost.
 2. Updates statusReplyMayApply and statusReplyMayApplyRecoveryEvidence to treat activeMutation
    as false when refreshRecovery has ownerLost == true, allowing recovery snapshots to apply.
-3. Updates accept() in V3UnifiedShell so valid recovery evidence connects the host and shows
-   the recovery reconciliation banner rather than discarding the snapshot.
+3. Updates accept() in V3UnifiedShell so valid recovery evidence marks the host connected and
+   shows the recovery reconciliation banner. It still reports the snapshot as not applied,
+   so callers never treat recovery-only evidence as a full status snapshot.
+4. Reconciles a lost refresh automatically. The service accepts this only after its owner
+   was lost (native timeout or service restart), so no refresh is still running; an
+   automatic refresh may resume afterwards without a manual device check.
+5. A planned service restart during that reconciliation still marks the host disconnected,
+   but its expected interruption is not presented as an error.
 """
 from __future__ import annotations
 
@@ -94,11 +100,10 @@ SIDESTORE_SNAPSHOT_OLD = """    public func statusReplyMayApply(_ reply: [String
     }"""
 
 SIDESTORE_SNAPSHOT_NEW = """    private static func isRefreshOwnerLost(_ reply: [String: Any]) -> Bool {
-        if let refresh = reply["refreshRecovery"] as? [String: Any],
-           V3WireContract.strictBool(refresh["ownerLost"]) == true { return true }
-        if let opRec = reply["operationRecovery"] as? [String: Any],
-           opRec["kind"] as? String == "refreshAll" { return true }
-        return false
+        // The service reports a lost refresh only as refreshRecovery; it never emits a
+        // refreshAll operationRecovery.
+        guard let refresh = reply["refreshRecovery"] as? [String: Any] else { return false }
+        return V3WireContract.strictBool(refresh["ownerLost"]) == true
     }
 
     public func statusReplyMayApply(_ reply: [String: Any]) -> Bool {
@@ -150,24 +155,6 @@ SIDESTORE_SNAPSHOT_NEW = """    private static func isRefreshOwnerLost(_ reply: 
         return V3StatusReplyCommitPolicy.mayApply(ticket, authority: statusWriteAuthority,
             currentServiceEpoch: statusWriteAuthority.serviceEpoch,
             currentServiceInstanceID: currentStatusServiceInstanceID)
-    }
-
-    @discardableResult
-    public func retireOrphanedRefreshServiceIfNeeded(_ reply: [String: Any]) -> Bool {
-        guard RefreshHandler.shared.v3RefreshToken == nil,
-              RefreshHandler.shared.v3RefreshAdmissionRunID == nil,
-              V3WireContract.strictBool(reply["activeMutation"]) == false,
-              V3WireContract.strictBool(reply["recoveryHold"]) == true,
-              V3WireContract.strictBool(reply["recoveryJournalUnreadable"]) == false,
-              reply["operationRecovery"] == nil,
-              reply["directRecovery"] == nil,
-              reply["refreshRecovery"] == nil else {
-            return false
-        }
-        setHostRecoveryHold(false)
-        RefreshHandler.shared.v3_stopService()
-        disconnected()
-        return true
     }"""
 
 ACCEPT_OLD = """    @discardableResult
@@ -181,11 +168,9 @@ ACCEPT_NEW = """    @discardableResult
     func accept(_ snapshot: [String: Any]) -> Bool {
         guard V3ServiceBridge.shared.statusReplyMayApply(snapshot) else {
             if acceptRecoveryEvidence(snapshot) {
+                // The service answered, but recovery evidence is not a full status
+                // snapshot: callers must not report it as applied.
                 connected = true
-                return true
-            }
-            if V3ServiceBridge.shared.retireOrphanedRefreshServiceIfNeeded(snapshot) {
-                autoRestartOrphanedRefreshService()
             }
             return false
         }"""
@@ -213,7 +198,6 @@ RECONCILE_OLD = """    func reconcileLostRefreshAfterDeviceCheck() {
     }"""
 
 RECONCILE_NEW = """    @Published private(set) var isAutoReconcilingLostRefresh = false
-    private var orphanedRefreshRestartAttempts = 0
 
     private func updateLocalHostRecoveryHold() {
         let locallyUnresolved = unresolvedOperationRecovery != nil ||
@@ -256,18 +240,6 @@ RECONCILE_NEW = """    @Published private(set) var isAutoReconcilingLostRefresh 
                 isAutoReconcilingLostRefresh = false
                 self.error = "SideStore could not clear the refresh hold. Reconnect and try again." + "\\nError ID: SS-VERIFY-D003"
             }
-        }
-    }
-
-    private func autoRestartOrphanedRefreshService() {
-        guard !isAutoReconcilingLostRefresh, orphanedRefreshRestartAttempts < 2 else { return }
-        orphanedRefreshRestartAttempts += 1
-        isAutoReconcilingLostRefresh = true
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            try? await V3ServiceBridge.shared.connect()
-            isAutoReconcilingLostRefresh = false
-            reload()
         }
     }
 
@@ -316,12 +288,11 @@ PRESENT_ERROR_OLD = """            } else if V3SnapshotErrorPolicy.shouldMarkDis
             } else {"""
 
 PRESENT_ERROR_NEW = """            } else if V3SnapshotErrorPolicy.shouldMarkDisconnected(error) {
-                if !isAutoReconcilingLostRefresh {
-                    connected = false
-                    invalidateSetupFacts()
-                    requiresConnectionRetry = true
-                    present(error)
-                }
+                connected = false
+                invalidateSetupFacts()
+                requiresConnectionRetry = true
+                // The planned restart after an automatic reconciliation is expected.
+                if !isAutoReconcilingLostRefresh { present(error) }
             } else {"""
 
 PRESENT_ERROR_V601_OLD = """            } else if V3SnapshotErrorPolicy.shouldMarkDisconnected(error) {
@@ -334,14 +305,13 @@ PRESENT_ERROR_V601_OLD = """            } else if V3SnapshotErrorPolicy.shouldMa
             } else {"""
 
 PRESENT_ERROR_V601_NEW = """            } else if V3SnapshotErrorPolicy.shouldMarkDisconnected(error) {
-                if !isAutoReconcilingLostRefresh {
-                    let startup = error as? CombinedFailure
-                    terminalStartupFailure = startup?.isTerminalDatabaseStartupFailure == true ? startup : nil
-                    connected = false
-                    invalidateSetupFacts()
-                    requiresConnectionRetry = true
-                    present(error)
-                }
+                let startup = error as? CombinedFailure
+                terminalStartupFailure = startup?.isTerminalDatabaseStartupFailure == true ? startup : nil
+                connected = false
+                invalidateSetupFacts()
+                requiresConnectionRetry = true
+                // The planned restart after an automatic reconciliation is expected.
+                if !isAutoReconcilingLostRefresh { present(error) }
             } else {"""
 
 AUTO_RECONCILE_OBSERVE_OLD_1 = """            if ownerLost { unresolvedRefreshRecoveryRunID = runID }

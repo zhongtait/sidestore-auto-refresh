@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
-"""Patch LiveContainer with 6-day expiration guard for launch_or_resume.
+"""Patch LiveContainer with a less eager launch_or_resume refresh policy.
 
-Replaces the eager 6-hour launch_or_resume check with a 6-day expiration policy,
-preventing spurious network preflight failures on normal app launches while
-preserving emergency expiration fallback when nearing 7-day certificate expiry.
+Upstream refreshes on every launch or resume once its 6-hour window passes, which
+runs the network preflight on ordinary launches. This patch refreshes on launch or
+resume only when the last verified refresh is at least four days old, or when the
+installed host profile expires within three days. With 7-day certificates that
+leaves at least three days to open the app before the host itself expires, and the
+host profile is read every time so a stale success record cannot hide an expiry.
+Background scheduling is unchanged.
+
+Also:
+- Retries after a failure are scheduled only for the interval frequency; daily and
+  weekly schedules move to their next occurrence instead.
+- An exhausted or satisfied deadline advances from max(now, deadline), so an early
+  success no longer reschedules the same daily/weekly deadline again.
+- AlarmKit deadline alarms are not scheduled; an already scheduled alarm is
+  cancelled. The pre-scheduled deadline notification remains the fallback.
 """
 from __future__ import annotations
 
 from pathlib import Path
 import sys
 
-MARKER = "LC_LAUNCH_REFRESH_POLICY_SIX_DAYS_V1"
+MARKER = "LC_LAUNCH_REFRESH_POLICY_V2"
 
 POLICY_OLD = """    static func workIsDue(now: Date, eligible: Date?, retry: Date?, pendingHandoff: Bool,
                           retryExhausted: Bool, manual: Bool) -> Bool {
@@ -32,16 +44,18 @@ POLICY_NEW = """    static func workIsDue(now: Date, eligible: Date?, retry: Dat
         return true
     }
 
-    // LC_LAUNCH_REFRESH_POLICY_SIX_DAYS_V1
+    // LC_LAUNCH_REFRESH_POLICY_V2: launch and resume refresh only when the last
+    // verified refresh is old enough, or the installed host profile is close to
+    // expiring. Background scheduling does not use this policy.
+    static let launchRefreshMinimumAge: TimeInterval = 4 * 24 * 60 * 60
+    static let launchRefreshExpiryMargin: TimeInterval = 3 * 24 * 60 * 60
+
     static func isLaunchRefreshDue(now: Date, lastSuccess: Date?, profileExpiration: Date?) -> Bool {
-        let sixDays: TimeInterval = 6 * 24 * 60 * 60
-        if let lastSuccess {
-            return now.timeIntervalSince(lastSuccess) >= sixDays
+        if let profileExpiration, profileExpiration.timeIntervalSince(now) <= launchRefreshExpiryMargin {
+            return true
         }
-        if let profileExpiration {
-            return profileExpiration.timeIntervalSince(now) <= 24 * 60 * 60
-        }
-        return false
+        guard let lastSuccess else { return false }
+        return now.timeIntervalSince(lastSuccess) >= launchRefreshMinimumAge
     }"""
 
 RECOVER_OLD = """        observeMissedDeadline(now: Date())
@@ -52,13 +66,15 @@ RECOVER_OLD = """        observeMissedDeadline(now: Date())
 RECOVER_NEW = """        observeMissedDeadline(now: Date())
         guard defaults.bool(forKey: enabledKey) else { return }
         let now = Date()
-        let lastSuccess = defaults.object(forKey: lastSuccessfulKey) as? Date
-        let profileExpiration: Date? = lastSuccess == nil ? (try? LiveContainerHostProfile.read(
+        // LC_LAUNCH_REFRESH_POLICY_V2: the host profile is read on every launch, so a
+        // stale success record can never hide an approaching expiry. The 6-hour
+        // eligibility after a success is still enforced by compactWorkIsDue.
+        let profileExpiration: Date? = (try? LiveContainerHostProfile.read(
             at: Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision"),
-            expectedBundleID: Bundle.main.bundleIdentifier ?? ""))?.expiration : nil
+            expectedBundleID: Bundle.main.bundleIdentifier ?? ""))?.expiration
         guard LiveContainerRefreshPolicy.isLaunchRefreshDue(
             now: now,
-            lastSuccess: lastSuccess,
+            lastSuccess: defaults.object(forKey: lastSuccessfulKey) as? Date,
             profileExpiration: profileExpiration
         ), compactWorkIsDue(now: now) else { return }
         Task { @MainActor in await execute(source: "launch_or_resume") }"""
@@ -121,7 +137,9 @@ ALARM_DISABLE_OLD = """        if #available(iOS 26.1, *), deadline > now {
             Task { @MainActor in await LiveContainerAutoRefreshAlarmProvider.scheduleIfAvailable(deadline: deadline) }
         }"""
 
-ALARM_DISABLE_NEW = """        if #available(iOS 26.1, *), defaults.bool(forKey: alarmScheduledKey) {
+ALARM_DISABLE_NEW = """        // This build does not schedule AlarmKit deadline alarms; the deadline
+        // notification scheduled above remains the fallback.
+        if #available(iOS 26.1, *), defaults.bool(forKey: alarmScheduledKey) {
             LiveContainerAutoRefreshAlarmProvider.cancelIfAvailable()
         }"""
 

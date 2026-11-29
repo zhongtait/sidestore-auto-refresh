@@ -7,107 +7,77 @@ on:
       - main
     paths:
       - 'scripts/**'
+      - 'tests_patches/**'
       - '.github/workflows/package-ipa.yml'
 
 permissions:
   contents: write
 
+# A newer push supersedes an older build, so an older run can never overwrite the
+# release asset after a newer one.
+concurrency:
+  group: package-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build and Package LiveContainer-SideStore v6.0.1
-    runs-on: macos-latest
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      # The official v6.0.1 binaries that are kept in the package use this toolchain.
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
     steps:
-      - name: Select Xcode 26.2
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '26.2'
+      - name: Show toolchain
+        run: xcodebuild -version
 
       - name: Checkout sidestore-auto-refresh
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: sidestore-auto-refresh
+          persist-credentials: false
 
       - name: Checkout LiveContainer (NRG-Wardog v6.0.1 lineage)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: NRG-Wardog/LiveContainer
           ref: 5d2498d4dfffa14c031ca1481ab9f3417bfccc3f
           path: LiveContainer
           submodules: recursive
+          persist-credentials: false
 
       - name: Verify Patch Unit Tests
         working-directory: sidestore-auto-refresh
-        run: |
-          python3 -m unittest \
-            tests_patches/test_guest_orientation.py \
-            tests_patches/test_launch_refresh_policy.py \
-            tests_patches/test_refresh_recovery_deadlock.py \
-            tests_patches/test_sidestore_keychain_local.py
+        run: python3 -m unittest discover -s tests_patches -p 'test_*.py' -v
 
       - name: Apply sidestore-auto-refresh patches
         run: |
+          set -euo pipefail
           python3 sidestore-auto-refresh/scripts/patch_guest_orientation.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_launch_refresh_policy.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_refresh_recovery_deadlock.py LiveContainer
-          python3 sidestore-auto-refresh/scripts/patch_sidestore_keychain_local.py LiveContainer
+          python3 sidestore-auto-refresh/scripts/patch_anisette_autosync.py LiveContainer
+          python3 sidestore-auto-refresh/scripts/patch_cert_export_guidance.py LiveContainer
+          python3 sidestore-auto-refresh/scripts/patch_signing_state_reset.py LiveContainer
 
-      - name: Build Patched Components (TweakLoader & LiveContainerSwiftUI)
+      - name: Build Patched Components (TweakLoader, SideStoreSupport & LiveContainerSwiftUI)
         working-directory: LiveContainer
         run: |
+          set -euo pipefail
           mkdir -p "$PWD/build-components"
-          if xcodebuild -project LiveContainer.xcodeproj \
-              -target TweakLoader \
-              -configuration Release \
-              -sdk iphoneos \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-              CONFIGURATION_BUILD_DIR="$PWD/build-components"; then
-            echo "Successfully built TweakLoader via xcodebuild"
-          else
-            echo "Falling back to direct clang compilation for TweakLoader"
-            SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-            xcrun clang -arch arm64 -target arm64-apple-ios15.0 -dynamiclib \
-              -install_name /usr/local/lib/TweakLoader.dylib \
-              -fobjc-arc \
-              -isysroot "$SDK_PATH" \
-              -I . -I LiveContainer \
-              -framework Foundation -framework UIKit -framework Security -framework LocalAuthentication \
-              -framework UniformTypeIdentifiers -framework UserNotifications \
-              -Wl,-U,_OBJC_CLASS_\$_FBSSceneParameters \
-              -Wl,-U,_OBJC_CLASS_\$_LSApplicationWorkspace \
-              -Wl,-U,_OBJC_CLASS_\$_DOCConfiguration \
-              TweakLoader/DocumentPicker.m TweakLoader/Notification.m TweakLoader/TweakLoader.m TweakLoader/UIKit+GuestHooks.m \
-              -o "$PWD/build-components/TweakLoader.dylib"
-          fi
-          test -f "$PWD/build-components/TweakLoader.dylib"
-          ls -la "$PWD/build-components/TweakLoader.dylib"
-
-          # Build dependencies in topological order and then LiveContainerSwiftUI framework
-          echo "1. Building LiveContainerShared framework"
-          xcodebuild -project LiveContainer.xcodeproj \
-              -target LiveContainerShared \
-              -configuration Release \
-              -sdk iphoneos \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-              CONFIGURATION_BUILD_DIR="$PWD/build-components"
-
-          echo "2. Building SideStoreSupport framework"
-          xcodebuild -project LiveContainer.xcodeproj \
-              -target SideStoreSupport \
-              -configuration Release \
-              -sdk iphoneos \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-              CONFIGURATION_BUILD_DIR="$PWD/build-components"
-
-          echo "3. Building LiveContainerSwiftUI framework"
-          xcodebuild -project LiveContainer.xcodeproj \
-              -target LiveContainerSwiftUI \
-              -configuration Release \
-              -sdk iphoneos \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-              CONFIGURATION_BUILD_DIR="$PWD/build-components"
-
-          test -f "$PWD/build-components/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
-          ls -la "$PWD/build-components/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
+          # Dependencies first; a failing target fails the job instead of falling back.
+          for target in TweakLoader LiveContainerShared SideStoreSupport LiveContainerSwiftUI; do
+            echo "Building $target"
+            xcodebuild -project LiveContainer.xcodeproj \
+                -target "$target" \
+                -configuration Release \
+                -sdk iphoneos \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+                CONFIGURATION_BUILD_DIR="$PWD/build-components"
+          done
+          ls -la "$PWD/build-components/TweakLoader.dylib" \
+                 "$PWD/build-components/SideStoreSupport.framework/SideStoreSupport" \
+                 "$PWD/build-components/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
 
       - name: Download Official v6.0.1 Base IPA
         run: |
@@ -121,33 +91,27 @@ jobs:
           command -v ldid || brew install ldid
           mkdir -p ipa-work
           unzip -q official-v6.0.1.ipa -d ipa-work
+          APP="ipa-work/Payload/LiveContainer.app"
 
-          # Locate and replace target TweakLoader.dylib in the official base IPA
-          TARGET_TL=$(find ipa-work -name "TweakLoader.dylib" | head -n 1)
-          if [ -z "$TARGET_TL" ]; then
-            TARGET_TL="ipa-work/Payload/LiveContainer.app/Frameworks/TweakLoader.dylib"
-          fi
-          echo "Target TweakLoader path: $TARGET_TL"
+          TARGET_TL="$APP/Frameworks/TweakLoader.dylib"
+          TARGET_SWIFTUI="$APP/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
+          TARGET_SUPPORT="$APP/Frameworks/SideStoreSupport.framework/SideStoreSupport"
+          for target in "$TARGET_TL" "$TARGET_SWIFTUI" "$TARGET_SUPPORT"; do
+            test -f "$target"
+          done
           cp LiveContainer/build-components/TweakLoader.dylib "$TARGET_TL"
-          ldid -S"" "$TARGET_TL"
-
-          # Locate and replace target LiveContainerSwiftUI in the official base IPA
-          TARGET_SWIFTUI=$(find ipa-work -name "LiveContainerSwiftUI" -type f | grep "LiveContainerSwiftUI.framework" | head -n 1)
-          test -n "$TARGET_SWIFTUI"
-          test -f "$TARGET_SWIFTUI"
-          test -f LiveContainer/build-components/LiveContainerSwiftUI.framework/LiveContainerSwiftUI
-          echo "Target LiveContainerSwiftUI path: $TARGET_SWIFTUI"
           cp LiveContainer/build-components/LiveContainerSwiftUI.framework/LiveContainerSwiftUI "$TARGET_SWIFTUI"
-          ldid -S"" "$TARGET_SWIFTUI"
-
-          # Locate and replace target SideStoreSupport in the official base IPA
-          TARGET_SUPPORT=$(find ipa-work -name "SideStoreSupport" -type f | grep "SideStoreSupport.framework" | head -n 1)
-          test -n "$TARGET_SUPPORT"
-          test -f "$TARGET_SUPPORT"
-          test -f LiveContainer/build-components/SideStoreSupport.framework/SideStoreSupport
-          echo "Target SideStoreSupport path: $TARGET_SUPPORT"
           cp LiveContainer/build-components/SideStoreSupport.framework/SideStoreSupport "$TARGET_SUPPORT"
-          ldid -S"" "$TARGET_SUPPORT"
+          for target in "$TARGET_TL" "$TARGET_SWIFTUI" "$TARGET_SUPPORT"; do
+            ldid -S"" "$target"
+          done
+
+          # Identify this patched build in Settings -> Build Candidate. LCBuilderCommit
+          # stays the official builder commit because caches and diagnostics key on it.
+          /usr/libexec/PlistBuddy -c "Delete :LCProductLine" "$APP/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LCProductLine string sidestore-auto-refresh-${GITHUB_SHA::12}" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :LCBuildRunURL" "$APP/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LCBuildRunURL string ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" "$APP/Info.plist"
 
           # Verify that SideStoreApp.framework retains V3SideStoreService (avoiding SS-READY-C09-L19)
           # and that all patched binaries contain their expected symbols across all Mach-O segments
@@ -165,15 +129,19 @@ jobs:
                   b"v3Execute",
                   b"refreshForHost:admissionID:progress:completion:",
                   b"finishHostRefresh:runID:admissionID:verification:",
-                  b"retireOrphanedRefresh",
-                  b"LC_SIDESTORE_LOCAL_KEYCHAIN_V1",
+                  b"resetEmbeddedSigningState",
+                  b".LCSigningStateResetRequestV1.plist",
+                  b"V3AccountDatabaseActivationPendingV1",
+                  b"[LC_KEYCHAIN_LOCAL]",
               ],
               target_tl: [
                   b"_forceUpdateInterfaceOrientationIncludingRetargeting:",
                   b"hook_makeKeyAndVisible",
+                  b"lcOrientationBridge",
               ],
               target_swiftui: [
-                  b"retireOrphanedRefresh",
+                  b"resetEmbeddedSigningState",
+                  b"Reset Saved Signing State",
               ],
           }
           for bin_path, tokens in checks.items():
@@ -195,7 +163,7 @@ jobs:
           ls -lh LiveContainer-SideStore-v6.0.1.ipa
 
       - name: Upload LiveContainer-SideStore-v6.0.1.ipa
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: LiveContainer-SideStore-v6.0.1.ipa
           path: LiveContainer-SideStore-v6.0.1.ipa
@@ -208,14 +176,12 @@ jobs:
           set -euo pipefail
           cd sidestore-auto-refresh
           RELEASE_TAG="v6.0.1-orientation-patch"
+          TITLE="LiveContainer-SideStore v6.0.1 (patched)"
+          NOTES="Patched build of the official LiveContainer-SideStore v6.0.1 IPA, built from ${GITHUB_REPOSITORY}@${GITHUB_SHA} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}). Adds dynamic guest orientation, a launch refresh policy, automatic reconciliation of lost refreshes, Anisette server auto-sync, certificate export guidance, and repair/reset of the embedded SideStore signing state."
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" ../LiveContainer-SideStore-v6.0.1.ipa --clobber
-            gh release edit "$RELEASE_TAG" \
-              --title "LiveContainer-SideStore v6.0.1 (Orientation & Recovery Deadlock Fix)" \
-              --notes "Official v6.0.1 release with dynamic orientation engine for guest video player rotation, 6-day launch refresh guard, and recovery deadlock fix for interrupted/expired background refreshes."
+            gh release edit "$RELEASE_TAG" --title "$TITLE" --notes "$NOTES"
           else
-            gh release create "$RELEASE_TAG" \
-              ../LiveContainer-SideStore-v6.0.1.ipa \
-              --title "LiveContainer-SideStore v6.0.1 (Orientation & Recovery Deadlock Fix)" \
-              --notes "Official v6.0.1 release with dynamic orientation engine for guest video player rotation, 6-day launch refresh guard, and recovery deadlock fix for interrupted/expired background refreshes."
+            gh release create "$RELEASE_TAG" ../LiveContainer-SideStore-v6.0.1.ipa \
+              --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
           fi

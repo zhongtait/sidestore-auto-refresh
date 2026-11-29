@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Unit tests for the 6-day launch refresh expiration policy and patch script."""
-from datetime import datetime, timedelta
-import os
+"""Unit tests for the launch refresh policy patch script."""
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -28,47 +28,54 @@ from scripts.patch_launch_refresh_policy import (
     patch_repository,
 )
 
+POLICY_HARNESS = """
+import Foundation
 
-def is_launch_refresh_due(now: datetime, last_success: datetime | None, profile_expiration: datetime | None) -> bool:
-    """Python reference equivalent of LiveContainerRefreshPolicy.isLaunchRefreshDue."""
-    six_days = timedelta(days=6)
-    if last_success is not None:
-        return (now - last_success) >= six_days
-    if profile_expiration is not None:
-        return (profile_expiration - now) <= timedelta(days=1)
-    return False
+struct LiveContainerRefreshPolicy {
+__POLICY__
+}
+
+let now = Date(timeIntervalSince1970: 1_800_000_000)
+let day: TimeInterval = 86_400
+func due(_ lastSuccessDaysAgo: Double?, _ profileExpiresInDays: Double?) -> Bool {
+    LiveContainerRefreshPolicy.isLaunchRefreshDue(now: now,
+        lastSuccess: lastSuccessDaysAgo.map { now.addingTimeInterval(-$0 * day) },
+        profileExpiration: profileExpiresInDays.map { now.addingTimeInterval($0 * day) })
+}
+let cases: [(Double?, Double?)] = [
+    (1.0 / 24, 6), (3.9, 6), (4, 6), (6, nil), (nil, nil), (nil, 3), (nil, 3.1), (1, 2), (1, 7),
+]
+print(cases.map { due($0.0, $0.1) ? "1" : "0" }.joined())
+"""
+
+
+class LaunchRefreshPolicyBehaviorTests(unittest.TestCase):
+    """Compile the shipped Swift policy instead of restating it in Python."""
+
+    def test_launch_refresh_window(self):
+        swiftc = shutil.which("swiftc")
+        if not swiftc:
+            self.skipTest("swiftc is required for the launch refresh policy harness")
+        policy = "    // LC_LAUNCH_REFRESH_POLICY_V2" + POLICY_NEW.split("    // LC_LAUNCH_REFRESH_POLICY_V2", 1)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "main.swift"
+            binary = Path(tmp) / "policy"
+            source.write_text(POLICY_HARNESS.replace("__POLICY__", policy), encoding="utf-8")
+            built = subprocess.run([swiftc, str(source), "-o", str(binary)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            output = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout.strip()
+        # Under four days only when the host profile still has more than three days;
+        # four days old, or a host profile expiring within three days, refreshes.
+        self.assertEqual(output, "001101010")
+
+    def test_profile_is_always_read_and_alarm_change_is_documented(self):
+        self.assertNotIn("lastSuccess == nil ?", RECOVER_NEW)
+        self.assertIn("LiveContainerHostProfile.read(", RECOVER_NEW)
+        self.assertIn("compactWorkIsDue(now: now)", RECOVER_NEW)
+        self.assertIn("does not schedule AlarmKit deadline", ALARM_DISABLE_NEW)
 
 
 class LaunchRefreshPolicyTests(unittest.TestCase):
-    def test_policy_within_six_days_does_not_trigger(self):
-        now = datetime(2026, 11, 2, 17, 0, 0)
-        # Refreshed 1 hour ago (like 4:00 AM vs 5:00 AM)
-        self.assertFalse(is_launch_refresh_due(now, now - timedelta(hours=1), None))
-        # Refreshed 12 hours ago (like 5:00 AM vs 17:00 PM)
-        self.assertFalse(is_launch_refresh_due(now, now - timedelta(hours=12), None))
-        # Refreshed 3 days ago
-        self.assertFalse(is_launch_refresh_due(now, now - timedelta(days=3), None))
-        # Refreshed 5 days and 23 hours ago
-        self.assertFalse(is_launch_refresh_due(now, now - timedelta(days=5, hours=23), None))
-
-    def test_policy_at_or_beyond_six_days_triggers_fallback(self):
-        now = datetime(2026, 11, 2, 17, 0, 0)
-        # Exactly 6 days ago
-        self.assertTrue(is_launch_refresh_due(now, now - timedelta(days=6), None))
-        # 6.5 days ago
-        self.assertTrue(is_launch_refresh_due(now, now - timedelta(days=6, hours=12), None))
-        # 7 days ago
-        self.assertTrue(is_launch_refresh_due(now, now - timedelta(days=7), None))
-
-    def test_policy_profile_expiration_fallback_when_last_success_nil(self):
-        now = datetime(2026, 11, 2, 17, 0, 0)
-        # No previous success recorded, but profile expires in 12 hours (< 24h)
-        self.assertTrue(is_launch_refresh_due(now, None, now + timedelta(hours=12)))
-        # Profile expires in 2 days (> 24h)
-        self.assertFalse(is_launch_refresh_due(now, None, now + timedelta(days=2)))
-        # Neither available
-        self.assertFalse(is_launch_refresh_due(now, None, None))
-
     def test_patch_repository_applies_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)

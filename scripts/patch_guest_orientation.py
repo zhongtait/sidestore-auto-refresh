@@ -5,6 +5,15 @@ Provides dynamic rotation support for video players (e.g. SenPlayer) and apps
 when the user taps rotate/fullscreen buttons, even when iOS Control Center
 'Portrait Orientation Lock' is active, without permanently locking LiveContainer
 to landscape.
+
+The hooks are passive unless an orientation lock or a dynamic orientation is
+engaged: rotation requests, the app delegate's orientation mask and windows that
+opt out of autorotation are passed through unchanged. Each class's own
+``supportedInterfaceOrientations`` is wrapped with that class's original IMP, so an
+override that calls ``super`` cannot recurse. Window scene hooks stay owned by
+upstream's ``hook_setDelegate:`` and are not swizzled a second time. The embedded
+SideStore process is not hooked, and the static orientation lock is honored only
+outside LiveProcess, as upstream does.
 """
 from __future__ import annotations
 
@@ -24,6 +33,55 @@ UIKIT_PRIVATE_NEW = """@interface UIWindow (private)
 - (void)setAutorotates:(BOOL)autorotates forceUpdateInterfaceOrientation:(BOOL)force;
 - (void)_forceUpdateInterfaceOrientationIncludingRetargeting:(BOOL)retarget;
 @end"""
+
+# Pure Objective-C runtime part of the engine. The unit tests compile it on its own
+# against stand-in classes to prove that overrides calling super cannot recurse.
+ORIENTATION_WRAPPER = """// Each class that defines its own supportedInterfaceOrientations is wrapped with
+// that class's original IMP. A super call therefore reaches the superclass's own
+// wrapper and original, never this class again, so an override cannot recurse.
+static void LCWrapOwnSupportedOrientations(Class cls) {
+    if (!cls) return;
+    static NSMutableSet<NSValue *> *wrappedClasses = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        wrappedClasses = [NSMutableSet new];
+    });
+    NSValue *key = [NSValue valueWithPointer:(__bridge const void *)cls];
+    @synchronized (wrappedClasses) {
+        if ([wrappedClasses containsObject:key]) return;
+        [wrappedClasses addObject:key];
+    }
+    SEL selector = @selector(supportedInterfaceOrientations);
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    Method ownMethod = NULL;
+    for (unsigned int i = 0; i < count; i++) {
+        if (method_getName(methods[i]) == selector) {
+            ownMethod = methods[i];
+            break;
+        }
+    }
+    free(methods);
+    if (!ownMethod) return;
+    UIInterfaceOrientationMask (*original)(id, SEL) =
+        (UIInterfaceOrientationMask (*)(id, SEL))method_getImplementation(ownMethod);
+    IMP wrapper = imp_implementationWithBlock(^UIInterfaceOrientationMask(id receiver) {
+        UIInterfaceOrientationMask forced = 0;
+        if (LCForcedOrientationMask(&forced)) return forced;
+        return original(receiver, selector);
+    });
+    method_setImplementation(ownMethod, wrapper);
+}
+
+// Subclasses may inherit an override from an app base class, so every class up to
+// UIViewController (wrapped at startup) is checked.
+static void LCEnsureViewControllerOrientationSwizzled(UIViewController *vc) {
+    if (!vc) return;
+    for (Class cls = [vc class]; cls && cls != UIViewController.class; cls = class_getSuperclass(cls)) {
+        LCWrapOwnSupportedOrientations(cls);
+    }
+}
+"""
 
 ORIENTATION_HELPERS = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: dynamic orientation engine
 static inline void safeSwizzle(Class class, SEL originalAction, SEL swizzledAction) {
@@ -57,10 +115,48 @@ static inline void addOrSwizzleMethod(Class cls, SEL origSel, SEL swizzSel) {
 
 static UIInterfaceOrientation LCDynamicOrientation = UIInterfaceOrientationUnknown;
 static BOOL LCDynamicOrientationActive = NO;
-static IMP LCHookSupportedOrientationsIMP = NULL;
+
+// Upstream installs the static lock only outside LiveProcess; keep that scope.
+static UIInterfaceOrientation LCStaticOrientationLock(void) {
+    return NSUserDefaults.isLiveProcess ? UIInterfaceOrientationUnknown : LCOrientationLock;
+}
+
+static BOOL LCForcedOrientationMask(UIInterfaceOrientationMask *mask) {
+    UIInterfaceOrientation lock = LCStaticOrientationLock();
+    if (lock == UIInterfaceOrientationLandscapeRight) {
+        *mask = UIInterfaceOrientationMaskLandscape;
+        return YES;
+    }
+    if (lock == UIInterfaceOrientationPortrait) {
+        *mask = UIInterfaceOrientationMaskPortrait;
+        return YES;
+    }
+    if (LCDynamicOrientationActive) {
+        if (UIInterfaceOrientationIsLandscape(LCDynamicOrientation)) {
+            *mask = UIInterfaceOrientationMaskLandscape;
+            return YES;
+        }
+        if (UIInterfaceOrientationIsPortrait(LCDynamicOrientation)) {
+            *mask = UIInterfaceOrientationMaskPortrait;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL LCOrientationEngaged(void) {
+    return LCStaticOrientationLock() != UIInterfaceOrientationUnknown || LCDynamicOrientationActive;
+}
 
 static UIInterfaceOrientationMask LCGuestSupportedOrientationsFromInfoPlist(void) {
-    NSArray<NSString *> *orientations = NSBundle.mainBundle.infoDictionary[@"UISupportedInterfaceOrientations"];
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSArray<NSString *> *orientations = nil;
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+        orientations = info[@"UISupportedInterfaceOrientations~ipad"];
+    }
+    if (![orientations isKindOfClass:NSArray.class] || orientations.count == 0) {
+        orientations = info[@"UISupportedInterfaceOrientations"];
+    }
     if (![orientations isKindOfClass:NSArray.class] || orientations.count == 0) {
         return 0;
     }
@@ -80,43 +176,7 @@ static UIInterfaceOrientationMask LCGuestSupportedOrientationsFromInfoPlist(void
     return mask;
 }
 
-static void LCEnsureViewControllerOrientationSwizzled(UIViewController *vc) {
-    if (!vc) return;
-    Class cls = [vc class];
-    if (cls == UIViewController.class) return;
-    static NSMutableSet<NSString *> *swizzledClasses = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        swizzledClasses = [NSMutableSet new];
-    });
-    NSString *className = NSStringFromClass(cls);
-    @synchronized (swizzledClasses) {
-        if ([swizzledClasses containsObject:className]) return;
-        [swizzledClasses addObject:className];
-    }
-    unsigned int count = 0;
-    Method *methods = class_copyMethodList(cls, &count);
-    BOOL definesOwn = NO;
-    if (methods) {
-        for (unsigned int i = 0; i < count; i++) {
-            if (method_getName(methods[i]) == @selector(supportedInterfaceOrientations)) {
-                definesOwn = YES;
-                break;
-            }
-        }
-        free(methods);
-    }
-    if (definesOwn && LCHookSupportedOrientationsIMP) {
-        Method origMethod = class_getInstanceMethod(cls, @selector(supportedInterfaceOrientations));
-        if (origMethod) {
-            IMP origIMP = method_getImplementation(origMethod);
-            const char *types = method_getTypeEncoding(origMethod);
-            class_addMethod(cls, @selector(hook_supportedInterfaceOrientations), origIMP, types);
-            class_replaceMethod(cls, @selector(supportedInterfaceOrientations), LCHookSupportedOrientationsIMP, types);
-        }
-    }
-}
-
+""" + ORIENTATION_WRAPPER + """
 static void LCApplyDynamicOrientation(UIInterfaceOrientation orientation) {
     if (orientation == UIInterfaceOrientationUnknown) {
         LCDynamicOrientation = UIInterfaceOrientationUnknown;
@@ -250,40 +310,36 @@ INIT_HOOKS_OLD = """    swizzle(UIScene.class, @selector(openURL:options:complet
 
 INIT_HOOKS_NEW = """    swizzle(UIScene.class, @selector(openURL:options:completionHandler:), @selector(hook_openURL:options:completionHandler:));
 
-    // LC_GUEST_ORIENTATION_DYNAMIC_V1: swizzle window, controller, device, scene & application hooks
-    safeSwizzle(UIWindow.class, @selector(makeKeyAndVisible), @selector(hook_makeKeyAndVisible));
-    safeSwizzle(UIWindow.class, @selector(makeKeyWindow), @selector(hook_makeKeyWindow));
-    safeSwizzle(UIWindow.class, @selector(resignKeyWindow), @selector(hook_resignKeyWindow));
-    safeSwizzle(UIWindow.class, @selector(setHidden:), @selector(hook_setHidden:));
-    safeSwizzle(UIWindow.class, @selector(setAutorotates:forceUpdateInterfaceOrientation:), @selector(hook_setAutorotates:forceUpdateInterfaceOrientation:));
+    // LC_GUEST_ORIENTATION_DYNAMIC_V1: controller, device, scene & application hooks. The
+    // embedded SideStore service has no UI, and window scene hooks stay with
+    // hook_setDelegate: so they are never exchanged twice.
+    if (!NSUserDefaults.isSideStore) {
+        safeSwizzle(UIWindow.class, @selector(setAutorotates:forceUpdateInterfaceOrientation:), @selector(hook_setAutorotates:forceUpdateInterfaceOrientation:));
 
-    Method hookSupportedMethod = class_getInstanceMethod(UIViewController.class, @selector(hook_supportedInterfaceOrientations));
-    if (hookSupportedMethod) {
-        LCHookSupportedOrientationsIMP = method_getImplementation(hookSupportedMethod);
-    }
-    safeSwizzle(UIViewController.class, @selector(supportedInterfaceOrientations), @selector(hook_supportedInterfaceOrientations));
-    safeSwizzle(UIViewController.class, @selector(__supportedInterfaceOrientations), @selector(hook___supportedInterfaceOrientations));
-    safeSwizzle(UIViewController.class, @selector(shouldAutorotate), @selector(hook_shouldAutorotate));
-    safeSwizzle(UIViewController.class, @selector(preferredInterfaceOrientationForPresentation), @selector(hook_preferredInterfaceOrientationForPresentation));
-    safeSwizzle(UIViewController.class, @selector(shouldAutorotateToInterfaceOrientation:), @selector(hook_shouldAutorotateToInterfaceOrientation:));
-    safeSwizzle(UIViewController.class, @selector(viewDidAppear:), @selector(hook_viewDidAppear:));
-    safeSwizzle(UIViewController.class, @selector(viewWillDisappear:), @selector(hook_viewWillDisappear:));
+        LCWrapOwnSupportedOrientations(UIViewController.class);
+        safeSwizzle(UIViewController.class, @selector(__supportedInterfaceOrientations), @selector(hook___supportedInterfaceOrientations));
+        safeSwizzle(UIViewController.class, @selector(shouldAutorotate), @selector(hook_shouldAutorotate));
+        safeSwizzle(UIViewController.class, @selector(preferredInterfaceOrientationForPresentation), @selector(hook_preferredInterfaceOrientationForPresentation));
+        safeSwizzle(UIViewController.class, @selector(shouldAutorotateToInterfaceOrientation:), @selector(hook_shouldAutorotateToInterfaceOrientation:));
+        safeSwizzle(UIViewController.class, @selector(viewDidAppear:), @selector(hook_viewDidAppear:));
+        safeSwizzle(UIViewController.class, @selector(viewWillDisappear:), @selector(hook_viewWillDisappear:));
 
-    safeSwizzle(UIDevice.class, @selector(orientation), @selector(hook_orientation));
-    safeSwizzle(UIDevice.class, @selector(setValue:forKey:), @selector(hook_setValue:forKey:));
-    addOrSwizzleMethod(UIDevice.class, @selector(setOrientation:animated:), @selector(hook_setOrientation:animated:));
-    addOrSwizzleMethod(UIDevice.class, @selector(setOrientation:), @selector(hook_setOrientation:));
+        safeSwizzle(UIDevice.class, @selector(orientation), @selector(hook_orientation));
+        safeSwizzle(UIDevice.class, @selector(setValue:forKey:), @selector(hook_setValue:forKey:));
+        addOrSwizzleMethod(UIDevice.class, @selector(setOrientation:animated:), @selector(hook_setOrientation:animated:));
+        addOrSwizzleMethod(UIDevice.class, @selector(setOrientation:), @selector(hook_setOrientation:));
 
-    if (@available(iOS 16.0, *)) {
-        safeSwizzle(UIWindowScene.class, @selector(requestGeometryUpdateWithPreferences:errorHandler:), @selector(hook_requestGeometryUpdateWithPreferences:errorHandler:));
-    }
-    safeSwizzle(UIWindowScene.class, @selector(interfaceOrientation), @selector(hook_interfaceOrientation));
-    safeSwizzle(UIApplication.class, @selector(statusBarOrientation), @selector(hook_statusBarOrientation));
-    safeSwizzle(UIApplication.class, @selector(supportedInterfaceOrientationsForWindow:), @selector(hook_supportedInterfaceOrientationsForWindow:));
+        if (@available(iOS 16.0, *)) {
+            safeSwizzle(UIWindowScene.class, @selector(requestGeometryUpdateWithPreferences:errorHandler:), @selector(hook_requestGeometryUpdateWithPreferences:errorHandler:));
+        }
+        safeSwizzle(UIWindowScene.class, @selector(interfaceOrientation), @selector(hook_interfaceOrientation));
+        safeSwizzle(UIApplication.class, @selector(statusBarOrientation), @selector(hook_statusBarOrientation));
+        safeSwizzle(UIApplication.class, @selector(supportedInterfaceOrientationsForWindow:), @selector(hook_supportedInterfaceOrientationsForWindow:));
 
-    Class wkWebViewClass = NSClassFromString(@"WKWebView");
-    if (wkWebViewClass) {
-        safeSwizzle(wkWebViewClass, @selector(initWithFrame:configuration:), @selector(hook_wkInitWithFrame:configuration:));
+        Class wkWebViewClass = NSClassFromString(@"WKWebView");
+        if (wkWebViewClass) {
+            safeSwizzle(wkWebViewClass, @selector(initWithFrame:configuration:), @selector(hook_wkInitWithFrame:configuration:));
+        }
     }
 
     NSInteger LCOrientationLockDirection = [NSUserDefaults.guestAppInfo[@"LCOrientationLock"] integerValue];"""
@@ -345,49 +401,20 @@ LEGACY_IMPLEMENTATIONS_OLD = """@implementation UIViewController(LiveContainerHo
 
 DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementation hooks
 @implementation UIViewController (LiveContainerOrientationHook)
-- (UIInterfaceOrientationMask)hook_supportedInterfaceOrientations {
-    if (LCOrientationLock == UIInterfaceOrientationLandscapeRight) {
-        return UIInterfaceOrientationMaskLandscape;
-    } else if (LCOrientationLock == UIInterfaceOrientationPortrait) {
-        return UIInterfaceOrientationMaskPortrait;
-    }
-    if (LCDynamicOrientationActive) {
-        if (UIInterfaceOrientationIsLandscape(LCDynamicOrientation)) {
-            return UIInterfaceOrientationMaskLandscape;
-        } else if (UIInterfaceOrientationIsPortrait(LCDynamicOrientation)) {
-            return UIInterfaceOrientationMaskPortrait;
-        }
-    }
-    return [self hook_supportedInterfaceOrientations];
-}
-
 - (UIInterfaceOrientationMask)hook___supportedInterfaceOrientations {
-    if (LCOrientationLock == UIInterfaceOrientationLandscapeRight) {
-        return UIInterfaceOrientationMaskLandscape;
-    } else if (LCOrientationLock == UIInterfaceOrientationPortrait) {
-        return UIInterfaceOrientationMaskPortrait;
-    }
-    if (LCDynamicOrientationActive) {
-        if (UIInterfaceOrientationIsLandscape(LCDynamicOrientation)) {
-            return UIInterfaceOrientationMaskLandscape;
-        } else if (UIInterfaceOrientationIsPortrait(LCDynamicOrientation)) {
-            return UIInterfaceOrientationMaskPortrait;
-        }
-    }
+    UIInterfaceOrientationMask forced = 0;
+    if (LCForcedOrientationMask(&forced)) return forced;
     return [self hook___supportedInterfaceOrientations];
 }
 
 - (BOOL)hook_shouldAutorotate {
-    if (LCOrientationLock != UIInterfaceOrientationUnknown || LCDynamicOrientationActive) {
-        return YES;
-    }
+    if (LCOrientationEngaged()) return YES;
     return [self hook_shouldAutorotate];
 }
 
 - (UIInterfaceOrientation)hook_preferredInterfaceOrientationForPresentation {
-    if (LCOrientationLock != UIInterfaceOrientationUnknown) {
-        return LCOrientationLock;
-    }
+    UIInterfaceOrientation lock = LCStaticOrientationLock();
+    if (lock != UIInterfaceOrientationUnknown) return lock;
     if (LCDynamicOrientationActive && LCDynamicOrientation != UIInterfaceOrientationUnknown) {
         return LCDynamicOrientation;
     }
@@ -395,9 +422,7 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
 }
 
 - (BOOL)hook_shouldAutorotateToInterfaceOrientation:(NSInteger)orientation {
-    if (LCOrientationLock != UIInterfaceOrientationUnknown || LCDynamicOrientationActive) {
-        return YES;
-    }
+    if (LCOrientationEngaged()) return YES;
     return [self hook_shouldAutorotateToInterfaceOrientation:orientation];
 }
 
@@ -429,9 +454,10 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
 
 @implementation UIDevice (LiveContainerOrientationHook)
 - (UIDeviceOrientation)hook_orientation {
-    if (LCOrientationLock == UIInterfaceOrientationLandscapeRight) {
+    UIInterfaceOrientation lock = LCStaticOrientationLock();
+    if (lock == UIInterfaceOrientationLandscapeRight) {
         return UIDeviceOrientationLandscapeLeft;
-    } else if (LCOrientationLock == UIInterfaceOrientationPortrait) {
+    } else if (lock == UIInterfaceOrientationPortrait) {
         return UIDeviceOrientationPortrait;
     }
     if (LCDynamicOrientationActive) {
@@ -519,8 +545,9 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
 }
 
 - (UIInterfaceOrientation)hook_interfaceOrientation {
-    if (LCOrientationLock != UIInterfaceOrientationUnknown) {
-        return LCOrientationLock;
+    UIInterfaceOrientation lock = LCStaticOrientationLock();
+    if (lock != UIInterfaceOrientationUnknown) {
+        return lock;
     }
     if (LCDynamicOrientationActive && LCDynamicOrientation != UIInterfaceOrientationUnknown) {
         return LCDynamicOrientation;
@@ -531,8 +558,9 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
 
 @implementation UIApplication (LiveContainerOrientationHook)
 - (UIInterfaceOrientation)hook_statusBarOrientation {
-    if (LCOrientationLock != UIInterfaceOrientationUnknown) {
-        return LCOrientationLock;
+    UIInterfaceOrientation lock = LCStaticOrientationLock();
+    if (lock != UIInterfaceOrientationUnknown) {
+        return lock;
     }
     if (LCDynamicOrientationActive && LCDynamicOrientation != UIInterfaceOrientationUnknown) {
         return LCDynamicOrientation;
@@ -541,17 +569,12 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
 }
 
 - (UIInterfaceOrientationMask)hook_supportedInterfaceOrientationsForWindow:(UIWindow *)window {
-    if (LCOrientationLock == UIInterfaceOrientationLandscapeRight) {
-        return UIInterfaceOrientationMaskLandscape;
-    } else if (LCOrientationLock == UIInterfaceOrientationPortrait) {
-        return UIInterfaceOrientationMaskPortrait;
-    }
-    if (LCDynamicOrientationActive) {
-        if (UIInterfaceOrientationIsLandscape(LCDynamicOrientation)) {
-            return UIInterfaceOrientationMaskLandscape;
-        } else if (UIInterfaceOrientationIsPortrait(LCDynamicOrientation)) {
-            return UIInterfaceOrientationMaskPortrait;
-        }
+    UIInterfaceOrientationMask forced = 0;
+    if (LCForcedOrientationMask(&forced)) return forced;
+    // The guest's delegate decides first, exactly as UIKit would ask it.
+    id<UIApplicationDelegate> delegate = self.delegate;
+    if ([delegate respondsToSelector:@selector(application:supportedInterfaceOrientationsForWindow:)]) {
+        return [delegate application:self supportedInterfaceOrientationsForWindow:window];
     }
     UIInterfaceOrientationMask guestMask = LCGuestSupportedOrientationsFromInfoPlist();
     if (guestMask != 0) {
@@ -577,9 +600,16 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
 
 @implementation UIWindow (LiveContainerWindowHook)
 - (void)hook_setAutorotates:(BOOL)autorotates forceUpdateInterfaceOrientation:(BOOL)force {
-    [self hook_setAutorotates:YES forceUpdateInterfaceOrientation:YES];
+    // Only an engaged lock or dynamic orientation overrides the caller's choice.
+    if (LCOrientationEngaged()) {
+        [self hook_setAutorotates:YES forceUpdateInterfaceOrientation:YES];
+    } else {
+        [self hook_setAutorotates:autorotates forceUpdateInterfaceOrientation:force];
+    }
 }
 
+// Upstream's window scene fix; installed only by hook_setDelegate: for apps
+// without a scene delegate.
 - (void)hook_makeKeyAndVisible {
     [self updateWindowScene];
     [self hook_makeKeyAndVisible];
@@ -597,8 +627,10 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
     [self hook_setHidden:hidden];
 }
 - (void)updateWindowScene {
-    for(UIWindowScene *windowScene in UIApplication.sharedApplication.connectedScenes) {
-        if(!self.windowScene && self.screen == windowScene.screen) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        if (!self.windowScene && self.screen == windowScene.screen) {
             self.windowScene = windowScene;
             break;
         }
@@ -681,6 +713,8 @@ def verify(live_root: Path) -> None:
         die("UIKit+GuestHooks.m does not have exactly 3 marker occurrences")
     for symbol in (
         "LCApplyDynamicOrientation",
+        "LCWrapOwnSupportedOrientations",
+        "LCForcedOrientationMask",
         "safeSwizzle",
         "addOrSwizzleMethod",
         "hook_requestGeometryUpdateWithPreferences",
@@ -690,6 +724,13 @@ def verify(live_root: Path) -> None:
     ):
         if symbol not in hooks_content:
             die(f"UIKit+GuestHooks.m missing required symbol: {symbol}")
+    # Exchanging an implementation twice restores the original, so the window scene
+    # hooks must stay exchanged only by upstream's hook_setDelegate:.
+    for selector in ("makeKeyAndVisible", "makeKeyWindow", "setHidden:", "resignKeyWindow"):
+        if hooks_content.count(f"@selector({selector}), @selector(hook_{selector}") > 1:
+            die(f"UIKit+GuestHooks.m exchanges {selector} more than once")
+    if "hook_supportedInterfaceOrientations]" in hooks_content:
+        die("UIKit+GuestHooks.m still dispatches supportedInterfaceOrientations through a hook selector")
 
 
 def patch_all(live_root: Path) -> None:
