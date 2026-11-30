@@ -12,8 +12,11 @@ Background scheduling is unchanged.
 Also:
 - Retries after a failure are scheduled only for the interval frequency; daily and
   weekly schedules move to their next occurrence instead.
-- An exhausted or satisfied deadline advances from max(now, deadline), so an early
-  success no longer reschedules the same daily/weekly deadline again.
+- A daily or weekly time is used up by a success within the six hours before it (that
+  refresh counts as the scheduled one, so the time is skipped) or by a failure from the
+  lead time (1 hour) before it. Refreshes earlier that day, successful or not, never skip
+  the next scheduled time. A used-up time advances from max(now, deadline) to its next
+  occurrence.
 - AlarmKit deadline alarms are not scheduled; an already scheduled alarm is
   cancelled. The pre-scheduled deadline notification remains the fallback.
 """
@@ -56,6 +59,16 @@ POLICY_NEW = """    static func workIsDue(now: Date, eligible: Date?, retry: Dat
         }
         guard let lastSuccess else { return false }
         return now.timeIntervalSince(lastSuccess) >= launchRefreshMinimumAge
+    }
+
+    // A daily or weekly time is used up by a success within the six hours before it (it counts
+    // as the scheduled refresh) or by a failure from the lead time before it; refreshes
+    // earlier that day never skip the next scheduled time. Every-six-hours schedules keep
+    // upstream behavior.
+    static func attemptConsumesScheduledTarget(frequency: String, target: Date, attempt: Date,
+                                               succeeded: Bool, lead: TimeInterval) -> Bool {
+        if frequency == "interval" { return true }
+        return attempt >= target.addingTimeInterval(succeeded ? -6 * 60 * 60 : -lead)
     }"""
 
 RECOVER_OLD = """        observeMissedDeadline(now: Date())
@@ -125,10 +138,24 @@ SCHEDULE_ADVANCE_OLD = """        var deadline = defaults.object(forKey: deadlin
 
 SCHEDULE_ADVANCE_NEW = """        var deadline = defaults.object(forKey: deadlineKey) as? Date
         let frequency = defaults.string(forKey: frequencyKey) ?? "interval"
+        // LC_LAUNCH_REFRESH_POLICY_V2: a failure before the window keeps the scheduled attempt.
+        if let target = deadline, defaults.bool(forKey: retryExhaustedKey),
+           !LiveContainerRefreshPolicy.attemptConsumesScheduledTarget(frequency: frequency, target: target,
+               attempt: now, succeeded: false, lead: leadTime) {
+            defaults.removeObject(forKey: nextRetryKey)
+            defaults.set(false, forKey: retryExhaustedKey)
+            defaults.set(0, forKey: retryCountKey)
+        }
+        // A success counts for the target only inside its window; an earlier one leaves it scheduled.
+        var targetSatisfied = false
+        if let target = deadline, target == (defaults.object(forKey: satisfiedDeadlineKey) as? Date) {
+            targetSatisfied = LiveContainerRefreshPolicy.attemptConsumesScheduledTarget(frequency: frequency,
+                target: target, attempt: defaults.object(forKey: lastSuccessfulKey) as? Date ?? now,
+                succeeded: true, lead: leadTime)
+        }
         let shouldAdvanceExhausted = defaults.bool(forKey: retryExhaustedKey) &&
             (frequency != "interval" || (deadline ?? now) < now)
-        if deadline == nil || deadline == (defaults.object(forKey: satisfiedDeadlineKey) as? Date) ||
-            shouldAdvanceExhausted {
+        if deadline == nil || targetSatisfied || shouldAdvanceExhausted {
             let advancingExistingWindow = deadline != nil
             deadline = nextDate(after: max(now, deadline ?? now))
             defaults.set(deadline, forKey: deadlineKey)"""

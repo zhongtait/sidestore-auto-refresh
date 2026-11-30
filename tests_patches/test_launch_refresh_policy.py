@@ -46,6 +46,16 @@ let cases: [(Double?, Double?)] = [
     (1.0 / 24, 6), (3.9, 6), (4, 6), (6, nil), (nil, nil), (nil, 3), (nil, 3.1), (1, 2), (1, 7),
 ]
 print(cases.map { due($0.0, $0.1) ? "1" : "0" }.joined())
+let target = now
+let hour: TimeInterval = 3_600
+let attempts: [(String, Double, Bool)] = [
+    ("daily", -7, true), ("daily", -5, true), ("daily", 1, true),
+    ("daily", -2, false), ("daily", -0.5, false), ("weekly", -8, true), ("interval", -20, false),
+]
+print(attempts.map {
+    LiveContainerRefreshPolicy.attemptConsumesScheduledTarget(frequency: $0.0, target: target,
+        attempt: target.addingTimeInterval($0.1 * hour), succeeded: $0.2, lead: hour) ? "1" : "0"
+}.joined())
 """
 
 
@@ -63,10 +73,13 @@ class LaunchRefreshPolicyBehaviorTests(unittest.TestCase):
             source.write_text(POLICY_HARNESS.replace("__POLICY__", policy), encoding="utf-8")
             built = subprocess.run([swiftc, str(source), "-o", str(binary)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
-            output = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout.strip()
+            output = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout.split()
         # Under four days only when the host profile still has more than three days;
         # four days old, or a host profile expiring within three days, refreshes.
-        self.assertEqual(output, "001101010")
+        self.assertEqual(output[0], "001101010")
+        # Daily/weekly: a success within 6 h before counts (the time is skipped), a failure only
+        # from the lead time (1 h) before; anything earlier that day keeps the next refresh.
+        self.assertEqual(output[1], "0110101")
 
     def test_profile_is_always_read_and_alarm_change_is_documented(self):
         self.assertNotIn("lastSuccess == nil ?", RECOVER_NEW)
