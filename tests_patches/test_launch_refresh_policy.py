@@ -59,6 +59,74 @@ print(attempts.map {
 """
 
 
+SCHEDULE_HARNESS = """
+import Foundation
+
+struct LiveContainerRefreshPolicy {
+__POLICY__
+}
+
+enum Scheduler {
+    static let defaults = UserDefaults(suiteName: "lc.schedule.harness.\\(ProcessInfo.processInfo.processIdentifier)")!
+    static let deadlineKey = "deadline", frequencyKey = "frequency", retryExhaustedKey = "exhausted"
+    static let nextRetryKey = "retry", retryCountKey = "count", satisfiedDeadlineKey = "satisfied"
+    static let lastSuccessfulKey = "lastSuccess"
+    static let leadTime: TimeInterval = 60 * 60
+    static var now = Date(timeIntervalSince1970: 1_800_000_000)
+    // Scheduled times fall one hour from now and then every 24 hours.
+    private static func nextDate(after date: Date) -> Date {
+        let first = now.addingTimeInterval(3_600)
+        if date < first { return first }
+        return first.addingTimeInterval((floor(date.timeIntervalSince(first) / 86_400) + 1) * 86_400)
+    }
+    static func schedule() {
+        let now = Scheduler.now
+__SCHEDULE__
+            _ = advancingExistingWindow
+        }
+    }
+}
+
+let day: TimeInterval = 86_400
+func storedAfter(lastSuccessHoursAgo: Double?) -> Double {
+    let d = Scheduler.defaults
+    d.set("daily", forKey: Scheduler.frequencyKey)
+    d.set(Scheduler.now.addingTimeInterval(3 * day), forKey: Scheduler.deadlineKey)
+    d.removeObject(forKey: Scheduler.satisfiedDeadlineKey)
+    d.set(false, forKey: Scheduler.retryExhaustedKey)
+    if let hours = lastSuccessHoursAgo {
+        d.set(Scheduler.now.addingTimeInterval(-hours * 3_600), forKey: Scheduler.lastSuccessfulKey)
+    } else {
+        d.removeObject(forKey: Scheduler.lastSuccessfulKey)
+    }
+    Scheduler.schedule()
+    return (d.object(forKey: Scheduler.deadlineKey) as! Date).timeIntervalSince(Scheduler.now) / 3_600
+}
+print(storedAfter(lastSuccessHoursAgo: 48), storedAfter(lastSuccessHoursAgo: nil), storedAfter(lastSuccessHoursAgo: 2))
+"""
+
+
+class StaleScheduleBehaviorTests(unittest.TestCase):
+    """Run the shipped schedule() fragment against a stand-in scheduler."""
+
+    def test_far_daily_target_is_pulled_back_unless_used_up(self):
+        swiftc = shutil.which("swiftc")
+        if not swiftc:
+            self.skipTest("swiftc is required for the schedule harness")
+        policy = "    // LC_LAUNCH_REFRESH_POLICY_V2" + POLICY_NEW.split("    // LC_LAUNCH_REFRESH_POLICY_V2", 1)[1]
+        source_text = SCHEDULE_HARNESS.replace("__POLICY__", policy).replace("__SCHEDULE__", SCHEDULE_ADVANCE_NEW)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "main.swift"
+            binary = Path(tmp) / "schedule"
+            source.write_text(source_text, encoding="utf-8")
+            built = subprocess.run([swiftc, str(source), "-o", str(binary)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            output = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout.split()
+        # A target pushed 3 days out returns to the next time (1 h away); when a success within
+        # 6 h before that time already used it up, to the following one (25 h away).
+        self.assertEqual([float(value) for value in output], [1.0, 1.0, 25.0])
+
+
 class LaunchRefreshPolicyBehaviorTests(unittest.TestCase):
     """Compile the shipped Swift policy instead of restating it in Python."""
 

@@ -16,7 +16,8 @@ Also:
   refresh counts as the scheduled one, so the time is skipped) or by a failure from the
   lead time (1 hour) before it. Refreshes earlier that day, successful or not, never skip
   the next scheduled time. A used-up time advances from max(now, deadline) to its next
-  occurrence.
+  occurrence, and a stored time later than the next one not yet used up (left by older
+  builds, which pushed it a day further on every refresh) is pulled back to it.
 - AlarmKit deadline alarms are not scheduled; an already scheduled alarm is
   cancelled. The pre-scheduled deadline notification remains the fallback.
 """
@@ -138,7 +139,21 @@ SCHEDULE_ADVANCE_OLD = """        var deadline = defaults.object(forKey: deadlin
 
 SCHEDULE_ADVANCE_NEW = """        var deadline = defaults.object(forKey: deadlineKey) as? Date
         let frequency = defaults.string(forKey: frequencyKey) ?? "interval"
-        // LC_LAUNCH_REFRESH_POLICY_V2: a failure before the window keeps the scheduled attempt.
+        // LC_LAUNCH_REFRESH_POLICY_V2: a daily or weekly target is never later than the next
+        // scheduled time no refresh has used up; older builds pushed it on every refresh.
+        if frequency != "interval", let stored = deadline {
+            var upcoming = nextDate(after: now)
+            if LiveContainerRefreshPolicy.attemptConsumesScheduledTarget(frequency: frequency, target: upcoming,
+                   attempt: defaults.object(forKey: lastSuccessfulKey) as? Date ?? .distantPast,
+                   succeeded: true, lead: leadTime) {
+                upcoming = nextDate(after: upcoming)
+            }
+            if stored > upcoming {
+                deadline = upcoming
+                defaults.set(upcoming, forKey: deadlineKey)
+            }
+        }
+        // A failure before the window keeps the scheduled attempt.
         if let target = deadline, defaults.bool(forKey: retryExhaustedKey),
            !LiveContainerRefreshPolicy.attemptConsumesScheduledTarget(frequency: frequency, target: target,
                attempt: now, succeeded: false, lead: leadTime) {
