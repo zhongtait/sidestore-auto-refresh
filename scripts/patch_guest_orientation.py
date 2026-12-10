@@ -35,7 +35,8 @@ UIKIT_PRIVATE_NEW = """@interface UIWindow (private)
 @end"""
 
 # Pure Objective-C runtime part of the engine. The unit tests compile it on its own
-# against stand-in classes to prove that overrides calling super cannot recurse.
+# against stand-in classes to prove that overrides calling super, and a delegate that
+# asks the application for its default, cannot recurse.
 ORIENTATION_WRAPPER = """// Each class that defines its own supportedInterfaceOrientations is wrapped with
 // that class's original IMP. A super call therefore reaches the superclass's own
 // wrapper and original, never this class again, so an override cannot recurse.
@@ -80,6 +81,23 @@ static void LCEnsureViewControllerOrientationSwizzled(UIViewController *vc) {
     for (Class cls = [vc class]; cls && cls != UIViewController.class; cls = class_getSuperclass(cls)) {
         LCWrapOwnSupportedOrientations(cls);
     }
+}
+
+// The guest's delegate decides the application's orientations. A delegate may ask the
+// application for its default from inside that method, so it is never asked again while
+// it is answering; the caller then falls back to the guest's Info.plist.
+static BOOL LCDelegateSupportedOrientations(id delegate, id application, id window, UIInterfaceOrientationMask *mask) {
+    static BOOL asking = NO;
+    if (asking || ![delegate respondsToSelector:@selector(application:supportedInterfaceOrientationsForWindow:)]) {
+        return NO;
+    }
+    asking = YES;
+    @try {
+        *mask = [delegate application:application supportedInterfaceOrientationsForWindow:window];
+    } @finally {
+        asking = NO;
+    }
+    return YES;
 }
 """
 
@@ -571,11 +589,8 @@ DYNAMIC_IMPLEMENTATIONS_NEW = """// LC_GUEST_ORIENTATION_DYNAMIC_V1: implementat
 - (UIInterfaceOrientationMask)hook_supportedInterfaceOrientationsForWindow:(UIWindow *)window {
     UIInterfaceOrientationMask forced = 0;
     if (LCForcedOrientationMask(&forced)) return forced;
-    // The guest's delegate decides first, exactly as UIKit would ask it.
-    id<UIApplicationDelegate> delegate = self.delegate;
-    if ([delegate respondsToSelector:@selector(application:supportedInterfaceOrientationsForWindow:)]) {
-        return [delegate application:self supportedInterfaceOrientationsForWindow:window];
-    }
+    UIInterfaceOrientationMask delegateMask = 0;
+    if (LCDelegateSupportedOrientations(self.delegate, self, window, &delegateMask)) return delegateMask;
     UIInterfaceOrientationMask guestMask = LCGuestSupportedOrientationsFromInfoPlist();
     if (guestMask != 0) {
         return guestMask;
@@ -714,6 +729,7 @@ def verify(live_root: Path) -> None:
     for symbol in (
         "LCApplyDynamicOrientation",
         "LCWrapOwnSupportedOrientations",
+        "LCDelegateSupportedOrientations",
         "LCForcedOrientationMask",
         "safeSwizzle",
         "addOrSwizzleMethod",
