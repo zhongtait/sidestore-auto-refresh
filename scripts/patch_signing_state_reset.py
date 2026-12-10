@@ -19,10 +19,11 @@ duplicate, so transactions strand their journals and the storage check cannot re
 
 This patch:
 1. SideStoreHooks.m: runs inside the service process at startup, before SideStore opens its
-   Keychain or preferences. It copies synchronizable LiveContainer items that have no
-   device-local copy yet (never in-flight journals or unsettled markers, never deleting the
-   synchronizable original, which would delete it on the other devices too), then rewrites
-   SecItem calls for LiveContainer services to device-local items. When the host left a reset
+   Keychain or preferences. Once per device it copies synchronizable LiveContainer items
+   that have no device-local copy yet (never in-flight journals or unsettled markers, never
+   deleting the synchronizable original, which would delete it on the other devices too);
+   copying on every start would bring credentials back after a sign-out or reset. It then
+   rewrites SecItem calls for LiveContainer services to device-local items. When the host left a reset
    request in the embedded SideStore container, it also removes this device's transaction
    journals, commit markers, saved Apple ID credentials and pending certificate request from
    every Keychain group the service can reach, clears the account-database activation journal
@@ -124,9 +125,30 @@ static OSStatus LCLocalSecItemDelete(CFDictionaryRef query) {
     return status;
 }
 
+// The copy below runs once per device. Running it again would bring credentials back after
+// this device signed out or was reset, because the synchronizable originals are kept.
+static NSDictionary *LCLocalKeychainMigrationMarker(void) {
+    return @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: @"com.kdt.livecontainer.local-keychain",
+        (__bridge id)kSecAttrAccount: @"migrated-v1",
+        (__bridge id)kSecAttrSynchronizable: (__bridge id)kCFBooleanFalse,
+    };
+}
+
+static void LCMarkLocalKeychainMigrated(void) {
+    NSMutableDictionary *marker = [LCLocalKeychainMigrationMarker() mutableCopy];
+    marker[(__bridge id)kSecValueData] = [@"1" dataUsingEncoding:NSUTF8StringEncoding];
+    marker[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
+    SecItemAdd((__bridge CFDictionaryRef)marker, NULL);
+}
+
 // Gives this device its own copy of every settled synchronizable item it does not have yet.
 // Synchronizable originals are never deleted: the deletion would reach the other devices.
 static NSArray<NSString *> *LCMigrateSynchronizableKeychainItems(void) {
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)LCLocalKeychainMigrationMarker(), NULL) == errSecSuccess) {
+        return @[];
+    }
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrSynchronizable: (__bridge id)kCFBooleanTrue,
@@ -136,7 +158,13 @@ static NSArray<NSString *> *LCMigrateSynchronizableKeychainItems(void) {
     CFTypeRef rawItems = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &rawItems);
     NSArray *items = CFBridgingRelease(rawItems);
+    if (status == errSecItemNotFound) {
+        LCMarkLocalKeychainMigrated();
+        return @[];
+    }
+    // Anything else (a locked Keychain, for one) is tried again on the next start.
     if (status != errSecSuccess || ![items isKindOfClass:NSArray.class]) return @[];
+    BOOL locked = NO;
     // In-flight transaction state belongs to the device that wrote it.
     NSSet<NSString *> *journals = [NSSet setWithArray:@[@"LCSharedAuthenticationTransactionV1",
         @"LCSharedCertificateTransactionV1", @"LCAnisetteIdentityRecoveryV1"]];
@@ -165,14 +193,17 @@ static NSArray<NSString *> *LCMigrateSynchronizableKeychainItems(void) {
         CFTypeRef rawData = NULL;
         status = SecItemCopyMatching((__bridge CFDictionaryRef)fetch, &rawData);
         NSData *data = CFBridgingRelease(rawData);
+        if (status == errSecInteractionNotAllowed) locked = YES;
         if (status != errSecSuccess || ![data isKindOfClass:NSData.class]) continue;
         if ([markers containsObject:account] && ![settledMarkers containsObject:data]) continue;
         NSMutableDictionary *add = [local mutableCopy];
         add[(__bridge id)kSecValueData] = data;
         add[(__bridge id)kSecAttrAccessible] = item[(__bridge id)kSecAttrAccessible] ?: (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
         status = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+        if (status == errSecInteractionNotAllowed) locked = YES;
         [migrated addObject:[NSString stringWithFormat:@"%@:%d", account, (int)status]];
     }
+    if (!locked) LCMarkLocalKeychainMigrated();
     return migrated;
 }
 
@@ -211,6 +242,8 @@ static void LCPerformRequestedSigningStateReset(NSString *container, NSArray<NSS
         return;
     }
     BOOL fullReset = [request[@"scope"] isEqual:@"full"];
+    // A reset must stay: synchronizable copies are not brought back on a later start.
+    LCMarkLocalKeychainMigrated();
     NSMutableArray<NSString *> *accounts = [NSMutableArray arrayWithArray:@[
         @"LCSharedAuthenticationTransactionV1", @"LCSharedCertificateTransactionV1",
         @"LCAnisetteIdentityRecoveryV1", @"LCSharedKeychainReadyV1", @"LCSharedCertificateCommitV1",

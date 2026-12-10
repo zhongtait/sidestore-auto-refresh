@@ -213,10 +213,14 @@ static NSString *LCTestSync(id value) {
     return [value boolValue] ? @"sync" : @"local";
 }
 static OSStatus LCTestSecItemCopyMatching(CFDictionaryRef raw, CFTypeRef *result) {
-    if (!getenv("LC_TEST_SYNCED")) return errSecItemNotFound;
     NSDictionary *query = (__bridge NSDictionary *)raw;
     NSString *sync = LCTestSync(query[(__bridge id)kSecAttrSynchronizable]);
     NSString *account = query[(__bridge id)kSecAttrAccount];
+    if ([account isEqual:@"migrated-v1"]) {
+        return getenv("LC_TEST_MIGRATED") && [sync isEqual:@"local"] ? errSecSuccess : errSecItemNotFound;
+    }
+    if (!account && getenv("LC_TEST_LOCKED")) return errSecInteractionNotAllowed;
+    if (!getenv("LC_TEST_SYNCED")) return errSecItemNotFound;
     if (!account) {
         LCTestEnumeratedSynced = [sync isEqual:@"sync"] && [query[(__bridge id)kSecReturnAttributes] boolValue];
         NSDictionary *(^item)(NSString *, NSString *) = ^NSDictionary *(NSString *service, NSString *name) {
@@ -336,14 +340,16 @@ class SigningStateResetServiceBehaviorTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_service(self, request: dict | bytes | None, synced: bool = False):
+    def run_service(self, request: dict | bytes | None, synced: bool = False, migrated: bool = False,
+                    locked: bool = False):
         with tempfile.TemporaryDirectory() as home:
             request_path = Path(home) / ".LCSigningStateResetRequestV1.plist"
             if isinstance(request, dict):
                 request_path.write_bytes(plistlib.dumps(request, fmt=plistlib.FMT_BINARY))
             elif isinstance(request, bytes):
                 request_path.write_bytes(request)
-            env = {"HOME": home, **({"LC_TEST_SYNCED": "1"} if synced else {})}
+            env = {"HOME": home, **({"LC_TEST_SYNCED": "1"} if synced else {}),
+                   **({"LC_TEST_MIGRATED": "1"} if migrated else {}), **({"LC_TEST_LOCKED": "1"} if locked else {})}
             output = subprocess.run([str(self.binary)], env=env, capture_output=True,
                                     text=True, check=True).stdout
             result_path = Path(home) / ".LCSigningStateResetResultV1.plist"
@@ -378,13 +384,35 @@ class SigningStateResetServiceBehaviorTests(unittest.TestCase):
         report, result, _ = self.run_service(None, synced=True)
         self.assertIsNone(result)
         self.assertTrue(report["enumeratedSynced"])
-        # Copied once, as device-local items with their data; existing local copies, journals,
+        # Copied as device-local items with their data; existing local copies, journals,
         # unsettled markers and other services are skipped. Nothing synchronizable is deleted.
-        self.assertEqual(sorted(report["adds"]), ["LCSharedCertificateCommitV1|local|1", "signingCertificate|local|1"])
+        # The pass is then recorded with a device-local marker.
+        self.assertEqual(sorted(report["adds"]), ["LCSharedCertificateCommitV1|local|1", "migrated-v1|local|1",
+                                                  "signingCertificate|local|1"])
         self.assertEqual(report["queries"], [])
         # The SecItem rewrite is installed once (four functions) and only for LiveContainer services.
         self.assertEqual(report["rebinds"], 4)
         self.assertEqual(report["rewrites"], ["local", "unchanged", "local", "unchanged"])
+
+    def test_synchronizable_items_are_copied_only_once(self):
+        # Copying again would bring credentials back after this device signed out or was reset.
+        report, _, _ = self.run_service(None, synced=True, migrated=True)
+        self.assertFalse(report["enumeratedSynced"])
+        self.assertEqual(report["adds"], [])
+        self.assertEqual(report["rebinds"], 4)
+        # Nothing to copy still completes the pass.
+        report, _, _ = self.run_service(None)
+        self.assertEqual(report["adds"], ["migrated-v1|local|1"])
+        # A locked Keychain is tried again on the next start.
+        report, _, _ = self.run_service(None, synced=True, locked=True)
+        self.assertEqual(report["adds"], [])
+
+    def test_reset_is_never_undone_by_a_later_copy(self):
+        report, result, _ = self.run_service({"version": 1, "requestID": "r-5", "scope": "signing"},
+                                             synced=True, locked=True)
+        self.assertEqual(result["migrated"], [])
+        self.assertEqual(report["adds"], ["migrated-v1|local|1"])
+        self.assertEqual(len(report["queries"]), 10)
 
     def test_reset_reports_migrated_items(self):
         report, result, _ = self.run_service({"version": 1, "requestID": "r-4", "scope": "signing"}, synced=True)

@@ -14,9 +14,11 @@
 - The SideStore service source lives in `NRG-Wardog/SideStore` (`AltStore/AppDelegate.swift`,
   `AltStore/Core/Components/Keychain.swift`). It stores its Keychain items through KeychainAccess with
   `.synchronizable(true)`. `patch_signing_state_reset.py` keeps the `com.kdt.livecontainer*` items
-  device-local (multi-device installs): it copies settled synchronizable items to local copies, then
-  rewrites SecItem calls. Never delete synchronizable items (the deletion reaches the user's other devices),
-  and never stop the rewrite without migrating the local items back.
+  device-local (multi-device installs): once per device (local marker `migrated-v1`) it copies settled
+  synchronizable items to local copies, then rewrites SecItem calls. Never delete synchronizable items (the
+  deletion reaches the user's other devices), never copy again after the first pass (it would bring
+  credentials back after a sign-out or reset), and never stop the rewrite without migrating the local items
+  back.
 
 ## Refresh scheduler (`LiveContainerSwiftUI/App/AppDelegate.swift`, `scripts/patch_launch_refresh_policy.py`)
 - `recoverAfterLaunchOrResume()` runs in `didFinishLaunching` (background launches included) and on every
