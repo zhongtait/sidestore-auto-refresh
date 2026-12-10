@@ -18,6 +18,18 @@
   rewrites SecItem calls. Never delete synchronizable items (the deletion reaches the user's other devices),
   and never stop the rewrite without migrating the local items back.
 
+## Refresh scheduler (`LiveContainerSwiftUI/App/AppDelegate.swift`, `scripts/patch_launch_refresh_policy.py`)
+- `recoverAfterLaunchOrResume()` runs in `didFinishLaunching` (background launches included) and on every
+  scene activation. A refresh it starts during a background launch takes the run away from the BG task
+  (`RUN_COALESCED`, the task completes at once and iOS suspends the app mid-refresh). Keep its
+  `applicationState != .background` guard and the one-attempt-per-schedule-period hold.
+- `Bundle.main/embedded.mobileprovision` is the install-time profile. A refresh renews the profile in the
+  device's profile store, so never treat the bundled one as the current expiry once a verified refresh exists.
+- Automatic runs (background task, launch/resume) need Wi-Fi and an already connected LocalDevVPN tunnel;
+  only manual runs may open the VPN app.
+- `tests_patches/test_launch_refresh_policy.py` runs the shipped `recoverAfterLaunchOrResume()` and
+  `schedule()` fragments in a stand-in scheduler; add a scenario there for every scheduling change.
+
 ## Integrity manifest
 `package-ipa.yml` and `tests/test_repository.py` are listed in `ci/contracts/integrity/manifest.json`.
 After editing either file, update its sha256 there and then `MANIFEST_SHA256` in
