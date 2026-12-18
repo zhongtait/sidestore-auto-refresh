@@ -4,13 +4,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 
+from scripts import patch_cert_export_guidance as certificates
 from scripts import patch_launch_refresh_policy as launch
 from scripts import patch_refresh_dashboard as dashboard
+from scripts import patch_signing_state_reset as signing
 from tests.support.product_sources import declaration_end
 
 
@@ -32,7 +35,7 @@ def declaration(source, name):
 class RefreshDashboardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.original = {path: pinned(path) for path in {*VIEWS, *launch.PATCHES}}
+        cls.original = {path: pinned(path) for path in {*VIEWS, *launch.PATCHES, signing.HOOKS_REL}}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -76,6 +79,43 @@ class RefreshDashboardTests(unittest.TestCase):
             dashboard.patch_repository(self.root)
         self.assertEqual(self.views(), before)
 
+    def test_settings_keeps_destinations_bindings_and_certificate_routes(self):
+        certificates.patch_repository(self.root)
+        signing.patch_repository(self.root)
+        old_shell, _, old_settings = self.views()
+        dashboard.patch_repository(self.root)
+        shell, _, settings = self.views()
+
+        before = declaration(old_shell, "struct V3AccountSettings:") + old_settings
+        after = declaration(shell, "struct V3AccountSettings:") + settings
+        # The refresh wrapper adds a navigation title to the same manager.
+        targets = r"\b(?:LC|V3)\w+View\(\)"
+        self.assertCountEqual(re.findall(targets, before),
+                              re.findall(targets, after.replace("V3RefreshDetailView()", "LCEmbeddedSideStoreRefreshView()")))
+        bindings = r"\$[a-zA-Z]\w*"
+        self.assertCountEqual(re.findall(bindings, before) + ["$showSources"], re.findall(bindings, after))
+        self.assertIn(declaration(old_settings, "func handleURL(url: URL)"), settings)
+        self.assertIn("await importCertificateFromSideStore(showSuccessAlert: true)", settings)
+        self.assertIn("await nukeSideStore()", declaration(settings, "if sharedModel.developerMode {"))
+        self.assertIn("sharedModel.developerMode = true", declaration(settings, ".onTapGesture(count: 5)"))
+        self.assertNotIn("EmptyView()", declaration(settings, "var settingsHub: some View"))
+        self.assertIn("NavigationLink(destination: LCJITLessDiagnoseView(), isActive: $v3OpenJITLessDiagnose)",
+                      declaration(settings, "var body: some View"))
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_hidden_sources_routes_do_not_queue_an_add_or_select_a_missing_tab(self):
+        dashboard.patch_repository(self.root)
+        shell, _, _ = self.views()
+        source = self.root / "tabs.swift"
+        source.write_text("import Foundation\n"
+                          + declaration(pinned("LiveContainerSwiftUI/Utilities/Shared.swift"), "public enum LCTabIdentifier:")
+                          + TAB_HARNESS.replace("/*selection*/", declaration(shell, "var visibleTab: LCTabIdentifier"))
+                          .replace("/*sourceURL*/", declaration(shell, 'if url.host?.lowercased() == "source"')),
+                          encoding="utf-8")
+        binary = self.root / "tabs"
+        subprocess.run(["swiftc", str(source), "-o", str(binary)], check=True, timeout=60)
+        subprocess.run([str(binary)], check=True, timeout=15)
+
     @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
     def test_active_expiry_and_localized_schedule_states(self):
         dashboard.patch_repository(self.root)
@@ -90,12 +130,43 @@ class RefreshDashboardTests(unittest.TestCase):
 
         source = self.root / "main.swift"
         source.write_text(pinned("LiveContainerSwiftUI/Utilities/V3Localization.swift") + "\n"
+                          + declaration(dashboard.SETTINGS_HUB.read_text(encoding="utf-8"),
+                                        "private extension V3AppLanguage") + "\n"
                           + declaration(shell, "private struct LCAppExpiry") + "\n"
                           + HARNESS.replace("/*summary*/", declaration(shell, "private var scheduleSummary:")),
                           encoding="utf-8")
         binary = self.root / "dashboard"
         subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)], check=True, timeout=90)
         subprocess.run([str(binary)], check=True, timeout=30)
+
+
+TAB_HARNESS = r'''
+struct Tabs {
+    final class Model { var selectedTab = LCTabIdentifier.home }
+    final class Requests {
+        var requests: [String?] = []
+        func requestSourceForm(prefilledURL: String?) { requests.append(prefilledURL) }
+    }
+    let sharedModel = Model()
+    let status = Requests()
+    var showSources = false
+    /*selection*/
+    func open(_ url: URL) { /*sourceURL*/ }
+}
+var tabs = Tabs()
+for tab in [LCTabIdentifier.home, .apps, .settings, .sources] {
+    tabs.sharedModel.selectedTab = tab
+    precondition(tabs.visibleTab == (tab == .sources ? .settings : tab))
+}
+let link = URL(string: "sidestore://source?url=https://example.org/catalog.json")!
+tabs.sharedModel.selectedTab = .apps
+tabs.open(link)
+precondition(tabs.sharedModel.selectedTab == .settings && tabs.status.requests.isEmpty)
+tabs.showSources = true
+precondition(tabs.visibleTab == .settings)
+tabs.open(link)
+precondition(tabs.visibleTab == .sources && tabs.status.requests == ["https://example.org/catalog.json"])
+'''
 
 
 HARNESS = r'''
@@ -130,6 +201,8 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         defaults.set(future, forKey: "liveContainerAutoRefreshTargetDeadline")
         for language in V3AppLanguage.allCases {
             screen.dateLocale = Locale(identifier: language.rawValue)
+            let sources = V3Localization.string("Sources", language: language)
+            precondition(language.showSourcesTitle.lowercased().contains(sources.lowercased()))
             for frequency in ["daily", "weekly", "interval"] {
                 screen.frequency = frequency
                 let text = V3Localization.prose(screen.scheduleSummary, language: language)

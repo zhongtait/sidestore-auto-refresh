@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Put refresh and expiry first in the shipped SwiftUI shell.
+"""Organize Home, Settings and refresh management in the shipped SwiftUI shell.
 
-Apply after the launch policy: move the patched schedule controls and diagnostics
-as units, without taking ownership of scheduler bindings or actions.
+Apply after the scheduling and certificate patches. Move existing control groups
+as units so the original bindings, authorization checks and actions stay together.
 """
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ VIEWS = Path("LiveContainerSwiftUI/Views")
 SHELL = VIEWS / "V3UnifiedShell.swift"
 REFRESH = VIEWS / "Settings/LCEmbeddedSideStoreRefreshView.swift"
 SETTINGS = VIEWS / "Settings/LCSettingsView.swift"
-DASHBOARD = Path(__file__).with_name("ui") / "RefreshDashboard.swift"
+UI = Path(__file__).with_name("ui")
+DASHBOARD = UI / "RefreshDashboard.swift"
+SETTINGS_HUB = UI / "SettingsHub.swift"
 
 
 def unique(text: str, anchor: str) -> int:
@@ -37,6 +39,14 @@ def region(text: str, start: str, end: str) -> str:
 def replace(text: str, old: str, new: str) -> str:
     unique(text, old)
     return text.replace(old, new, 1)
+
+
+def groups(text: str, **starts: str) -> dict[str, str]:
+    """Slice adjacent Swift groups at their unique, ordered opening lines."""
+    offsets = [unique(text, start) for start in starts.values()] + [len(text)]
+    if offsets != sorted(offsets):
+        raise ValueError("Settings groups are out of order; check the pinned SwiftUI source")
+    return {name: text[a:b].rstrip() for name, a, b in zip(starts, offsets, offsets[1:])}
 
 
 def patch_shell(shell: str, home: str) -> str:
@@ -71,29 +81,101 @@ def patch_shell(shell: str, home: str) -> str:
             .controlSize(.large)
 ''')
 
-    setup = '                Label("Setup Assistant", systemImage: "list.clipboard.fill")\n            }\n'
-    shell = replace(shell, setup, setup + '''            link("Refresh, Schedule and History", icon: "clock.arrow.circlepath") {
-                V3RefreshDetailView().environmentObject(status)
+    return patch_sidestore_sections(patch_tabs(shell))
+
+
+def patch_tabs(shell: str) -> str:
+    # The request ledger must outlive the conditional tab, otherwise showing
+    # Sources again would replay the last URL that opened the add-source form.
+    ledger = "    @State private var sourceOpenRequestLedger = V3SourceFormOpenRequestLedger()"
+    shell = replace(shell, ledger, "    @Binding var sourceOpenRequestLedger: V3SourceFormOpenRequestLedger")
+    tabs = region(shell, "        TabView(selection: $sharedModel.selectedTab) {",
+                  "        .environmentObject(status)\n        .environment(\\.v3StatusStore, status)")
+    shell = replace(shell, "    var body: some View {\n" + tabs, ledger + '''
+    @AppStorage("LCShowSourcesTab", store: LCUtils.appGroupUserDefault) private var showSources = true
+    var body: some View {
+        dashboardTabs
+''')
+    route = '        if url.host?.lowercased() == "source" {\n'
+    return replace(shell, route, route + '''            guard showSources else {
+                sharedModel.selectedTab = .settings
+                return
             }
 ''')
-    advanced = region(shell, '        Section("Services") {', '        Section("Guest Runtime") {')
-    split = unique(advanced, '        Section("Diagnostics") {')
-    groups = []
-    for rows, title, icon in ((advanced[:split], "Services", "server.rack"),
-                              (advanced[split:], "Diagnostics", "waveform.path.ecg")):
-        group = replace(rows.rstrip(), f'Section("{title}") {{', "DisclosureGroup {")
-        groups.append(indent(group, "    ") + f' label: {{ Label("{title}", systemImage: "{icon}") }}')
-    return replace(shell, advanced, "        Section {\n" + "\n".join(groups) + "\n        }\n\n")
+
+
+def patch_sidestore_sections(shell: str) -> str:
+    owner = region(shell, "struct V3AccountSettings: View {", "    private func link<Destination: View>(")
+    body = owner[unique(owner, "    var body: some View {"):]
+    sections = groups(
+        body.removesuffix("    }\n"),
+        account='        Section("Account and Signing") {',
+        device='        Section("Device") {',
+        apps='        Section("Apps and Data") {',
+        services='        Section("Services") {',
+        diagnostics='        Section("Diagnostics") {',
+        runtime='        Section("Guest Runtime") {',
+    )
+    # Pairing is now a single status + import link on the root screen.
+    device = sections.pop("device")
+    connection = device[unique(device, '            link("Connection"'):]
+    sections["services"] = '        Section("Device") {\n' + connection + "\n" + sections["services"]
+    pages = '''    enum Page { case account, apps, services, diagnostics, runtime }
+    let page: Page
+
+    var body: some View {
+        switch page {
+'''
+    for name, section in sections.items():
+        # The navigation title already names single-section pages.
+        if name != "services":
+            section = '        Section {' + section[section.index("\n"):]
+        pages += f"        case .{name}:\n" + indent(section, "    ") + "\n"
+    return replace(shell, owner, replace(owner, body, pages + "        }\n    }\n"))
 
 
 def patch_settings(settings: str, home: str) -> str:
-    settings = replace(settings, '''                Section {
-                    NavigationLink { LCEmbeddedSideStoreRefreshView() } label: { Text("Refresh, Schedule and History") }
-                }
-''', "")
-    about = region(home, '                Section("About") {', '                    if let product = Bundle.main.')
-    build = '                Section("Build Candidate") {\n'
-    return replace(settings, build, f"                // {MARKER}\n" + build + about.split("\n", 1)[1])
+    settings = replace(settings, "    init() {\n        _certificateDataFound", '''    @Binding private var showSources: Bool
+
+    init(showSources: Binding<Bool>) {
+        _showSources = showSources
+        _certificateDataFound''')
+    original = region(settings, "                V3LanguageSettingsSection()\n",
+                      "            }\n            // Recreate only native Form layout")
+    native = groups(
+        original,
+        controls='                Section {\n                    Toggle("Show Return Button"',
+        refresh='                Section {\n                    NavigationLink { LCEmbeddedSideStoreRefreshView()',
+        certificates='                if sharedModel.multiLCStatus != 2 {\n                    Section{',
+        runtime='                if (store != .Unknown && store != .ADP)',
+        appearance='                Section{\n                    // LC_APP_LAYOUT_PATCH_V1',
+        behavior='                Section {\n                    Toggle(isOn: $silentSwitchApp)',
+        notifications='                Section {\n                    Button {\n                        clearNotifications()',
+        storage='                Section {\n                    if sharedModel.multiLCStatus != 2',
+        about='                Section {\n                    HStack {\n                        Image("GitHub")',
+        version='                VStack{\n                    Text(LCUtils.getVersionInfo())',
+        build='                Section("Build Candidate") {',
+        developer='                if sharedModel.developerMode {',
+    )
+    credits = region(home, '                Section("About") {', '                    if let product = Bundle.main.')
+    build = replace(native["build"], '                Section("Build Candidate") {\n',
+                    '                Section("Build Candidate") {\n' + credits.split("\n", 1)[1])
+    hub = SETTINGS_HUB.read_text(encoding="utf-8")
+    version = region(native["version"], "                    Text(LCUtils.getVersionInfo())",
+                     "                }\n                    .frame(maxWidth:").rstrip()
+    hub = replace(hub, "            // LC_VERSION", indent(dedent(version), "            "))
+    blocks = {
+        "CERTIFICATE_CONTROLS": region(native["certificates"], "                        if !certificateDataFound {",
+                                       "                    } header: {"),
+        "APPEARANCE": native["appearance"] + "\n" + native["controls"],
+        "DATA_MANAGEMENT": native["storage"] + "\n" + native["notifications"],
+        "RUNTIME": native["runtime"] + "\n" + native["behavior"],
+        "ABOUT": build + "\n" + native["about"],
+        "DEVELOPER_SETTINGS": native["developer"],
+    }
+    for name, content in blocks.items():
+        hub = replace(hub, f"        // LC_{name}", indent(dedent(content.rstrip()), "        "))
+    return replace(settings, original, f"                // {MARKER}\n                settingsHub\n") + "\n" + hub
 
 
 REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V1
@@ -185,9 +267,9 @@ def patch_refresh(view: str) -> str:
 def patch_repository(target_dir: Path) -> bool:
     sources = {path: (target_dir / path).read_text(encoding="utf-8") for path in (SHELL, REFRESH, SETTINGS)}
     if any(MARKER in text for text in sources.values()):
-        if all(text.count(MARKER) == 1 for text in sources.values()):
+        if all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V1" in sources[SETTINGS]:
             return False
-        raise ValueError(f"Partial {MARKER} patch; use a clean pinned checkout")
+        raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")
 
     home = region(sources[SHELL], "struct V3HomeServiceHeader: View {", "// V3_UNIFIED_SHELL_V1_END")
     patched = {

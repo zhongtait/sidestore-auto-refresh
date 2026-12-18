@@ -1,5 +1,30 @@
 // LC_REFRESH_DASHBOARD_V1
 // Inserted into V3UnifiedShell.swift alongside the original setup policy and account links.
+private extension V3UnifiedTabs {
+    // Recovery actions and the Apps URL handler can also request the Sources tab.
+    var visibleTab: LCTabIdentifier {
+        !showSources && sharedModel.selectedTab == .sources ? .settings : sharedModel.selectedTab
+    }
+
+    var dashboardTabs: some View {
+        TabView(selection: Binding(get: { visibleTab }, set: { sharedModel.selectedTab = $0 })) {
+            V3HomeView(showSources: showSources)
+                .tabItem { Label("Home", systemImage: "house.fill") }.tag(LCTabIdentifier.home)
+            LCAppListView()
+                .tabItem { Label("Apps", systemImage: "square.stack.3d.up.fill") }.tag(LCTabIdentifier.apps)
+            if showSources {
+                V3SourcesView(sourceOpenRequestLedger: $sourceOpenRequestLedger)
+                    .tabItem { Label("Sources", systemImage: "books.vertical") }.tag(LCTabIdentifier.sources)
+            }
+            LCSettingsView(showSources: $showSources)
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(LCTabIdentifier.settings)
+        }
+        .onChange(of: sharedModel.selectedTab != visibleTab) { needsFallback in
+            if needsFallback { sharedModel.selectedTab = visibleTab }
+        }
+    }
+}
+
 private struct LCAppExpiry {
     let name: String
     let date: Date
@@ -137,6 +162,7 @@ struct V3HomeServiceHeader: View {
 }
 
 private struct V3HomeView: View {
+    let showSources: Bool
     @Environment(\.locale) private var dateLocale
     @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var sharedModel: SharedModel
@@ -294,8 +320,10 @@ private struct V3HomeView: View {
         shortcut("Guests", count: sharedModel.apps.count, tab: .apps)
         Divider()
         shortcut("Sideloaded", count: status.connected ? status.installedAppCount : nil, tab: .apps)
-        Divider()
-        shortcut("Sources", count: status.connected ? status.sources.count : nil, tab: .sources)
+        if showSources {
+            Divider()
+            shortcut("Sources", count: status.connected ? status.sources.count : nil, tab: .sources)
+        }
     }
 
     private func shortcut(_ title: String, count: Int?, tab: LCTabIdentifier) -> some View {
