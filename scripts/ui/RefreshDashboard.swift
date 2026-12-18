@@ -1,0 +1,319 @@
+// LC_REFRESH_DASHBOARD_V1
+// Inserted into V3UnifiedShell.swift alongside the original setup policy and account links.
+private struct LCAppExpiry {
+    let name: String
+    let date: Date
+
+    static func earliest(in apps: [V3SideStoreApp]) -> Self? {
+        apps.lazy.compactMap { app -> Self? in
+            guard app.isActive, let date = app.expirationDate, date != .distantPast else { return nil }
+            return Self(name: app.name, date: date)
+        }.min { $0.date < $1.date }
+    }
+}
+
+private struct LCExpiryHeadline: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let expiry: LCAppExpiry?
+    let placeholder: String
+
+    var body: some View {
+        if let expiry {
+            TimelineView(.everyMinute) { context in
+                let remaining = expiry.date.timeIntervalSince(context.date)
+                let urgent = remaining <= 48 * 60 * 60
+                let tint: Color = remaining <= 0 ? .red : (urgent ? .orange : .accentColor)
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Next Expiry").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                        Group {
+                            if remaining <= 0 {
+                                Text("Expired").foregroundColor(.red)
+                            } else {
+                                Text(expiry.date, format: .relative(presentation: .numeric))
+                            }
+                        }
+                        .font(.system(.largeTitle, design: .rounded).bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: expiry.name).font(.headline).lineLimit(2)
+                        Text(verbatim: V3Localization.date(expiry.date, date: .abbreviated, time: .shortened,
+                            language: .resolve(locale.identifier)))
+                            .font(.subheadline).foregroundColor(.secondary)
+                    }
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if !typeSize.isAccessibilitySize {
+                        Image(systemName: urgent ? "exclamationmark.triangle.fill" : "calendar.badge.clock")
+                            .font(.largeTitle)
+                            .foregroundColor(tint)
+                            .frame(width: 68, height: 68)
+                            .background(Circle().fill(tint.opacity(0.12)))
+                            .overlay(Circle().stroke(tint.opacity(0.2)).padding(-5))
+                            .padding(6)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Next Expiry", systemImage: "calendar.badge.clock")
+                    .font(.subheadline).foregroundColor(.secondary)
+                V3LocalizedText(placeholder).font(.title3.weight(.semibold))
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+struct V3HomeServiceHeader: View {
+    @Environment(\.locale) private var dateLocale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let isConnected: Bool
+    let isLoading: Bool
+    let updatedAt: Date?
+    var onReload: () -> Void = {}
+
+    private var statusPresentation: V3StatusPresentation {
+        V3StatusPresentation.connectionState(connected: isConnected, loading: isLoading)
+    }
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) { controls }
+            } else {
+                HStack(spacing: 12) { controls }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                V3LocalizedLabel(statusPresentation.title, systemImage: statusPresentation.icon)
+                    .font(.subheadline.weight(.semibold)).foregroundColor(statusPresentation.tint)
+            }
+            if let updatedAt {
+                let language = V3AppLanguage.resolve(dateLocale.identifier)
+                Text(verbatim: V3Localization.format("Updated %@",
+                    V3Localization.date(updatedAt, date: .omitted, time: .standard, language: language),
+                    language: language))
+                    .font(.caption).foregroundColor(.secondary)
+                    .accessibilityLabel(V3Localization.format("Status last updated %@",
+                        V3Localization.date(updatedAt, date: .abbreviated, time: .shortened, language: language),
+                        language: language))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var controls: some View {
+        Group {
+            status
+            Button(action: onReload) {
+                Label {
+                    V3LocalizedText(isLoading ? "Reloading Status..." : "Reload Status")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                }
+                .frame(minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+            .layoutPriority(1)
+            .disabled(isLoading)
+            .accessibilityHint("Reloads the latest SideStore connection and account status. This does not refresh installed apps.")
+        }
+    }
+}
+
+private struct V3HomeView: View {
+    @Environment(\.locale) private var dateLocale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @EnvironmentObject private var sharedModel: SharedModel
+    @EnvironmentObject private var status: V3SideStoreStatusStore
+    @AppStorage("liveContainerAutoRefreshEnabled", store: V3SharedRefreshStore.defaults) private var enabled = false
+    @AppStorage("liveContainerAutoRefreshFrequency", store: V3SharedRefreshStore.defaults) private var frequency = "interval"
+    @AppStorage("liveContainerAutoRefreshHealthState", store: V3SharedRefreshStore.defaults) private var refreshState = "UNKNOWN"
+    @AppStorage("liveContainerAutoRefreshLastError", store: V3SharedRefreshStore.defaults) private var lastError = ""
+    private let defaults = V3SharedRefreshStore.defaults
+
+    // LC_HOME_SETUP_AND_ACCOUNT_LINKS
+
+    var body: some View {
+        NavigationView {
+            List {
+                if let diagnosis = status.startupDiagnosis {
+                    V3StartupDiagnosisCard(diagnosis: diagnosis)
+                }
+                Section {
+                    overview
+                    NavigationLink(isActive: $status.refreshPresented) {
+                        V3RefreshDetailView().environmentObject(status)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Refresh, Schedule and History").font(.body.weight(.medium))
+                                V3LocalizedText(scheduleSummary).font(.footnote).foregroundColor(.secondary)
+                            }
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 4)
+                        } icon: { Image(systemName: "clock.arrow.circlepath") }
+                    }
+                    if !lastError.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Last Refresh Warning", systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline.weight(.semibold)).foregroundColor(.red)
+                            V3LocalizedText(V3DiagnosticPresentation.label(lastError, context: .refresh))
+                                .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 4)
+                    } else if refreshState == "REFRESH_DEADLINE_MISSED" {
+                        Label("Refresh Deadline Missed", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                    }
+                }
+                Section {
+                    if let step = Self.completionInputs(status: status, defaults: defaults).outstanding().first {
+                        setupButton(step)
+                    }
+                    if typeSize.isAccessibilitySize {
+                        VStack { shortcuts }
+                    } else {
+                        HStack(alignment: .top, spacing: 0) { shortcuts }
+                    }
+                }
+                Section("LiveContainer + SideStore") {
+                    V3HomeServiceHeader(isConnected: status.connected, isLoading: status.loading,
+                                        updatedAt: status.updatedAt) { status.reload() }
+                    DisclosureGroup {
+                        accountLinks
+                    } label: {
+                        Label("Account and Signing", systemImage: "person.crop.circle")
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Home")
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Button { sharedModel.selectedTab = .apps } label: {
+                LCExpiryHeadline(expiry: status.isStale ? nil : LCAppExpiry.earliest(in: status.installedApps),
+                                 placeholder: expiryPlaceholder)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            V3RefreshAllButton()
+                .buttonStyle(.borderless)
+            if V3SharedRefreshStore.isAvailable {
+                Group {
+                    if let date = defaults.object(forKey: "liveContainerAutoRefreshLastSuccessfulRefresh") as? Date {
+                        let language = V3AppLanguage.resolve(dateLocale.identifier)
+                        Text(verbatim: V3Localization.format("Last verified %@",
+                            V3Localization.date(date, date: .abbreviated, time: .shortened, language: language),
+                            language: language))
+                    } else {
+                        Text("Last verified refresh: none")
+                    }
+                }
+                .font(.footnote).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("LC_HOME_REFRESH_OVERVIEW")
+        .listRowBackground(LinearGradient(colors: [.accentColor.opacity(0.12), .teal.opacity(0.04), .clear],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
+            .background(Color(uiColor: .secondarySystemGroupedBackground)))
+    }
+
+    private var expiryPlaceholder: String {
+        if status.loading { return "Loading apps..." }
+        if !status.connected { return "Not Connected" }
+        return status.installedApps.isEmpty ? "No sideloaded apps" : "Not available"
+    }
+
+    private var scheduleSummary: String {
+        guard V3SharedRefreshStore.isAvailable else { return "Scheduled Refresh Unavailable" }
+        guard enabled else { return "Scheduled refresh disabled" }
+        if defaults.bool(forKey: "liveContainerAutoRefreshHostHandoff") ||
+            refreshState == "HOST_REFRESH_AWAITING_RELAUNCH" { return "Host Refresh Awaiting Relaunch" }
+        if defaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID") != nil ||
+            defaults.bool(forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty") {
+            return "Automatic refresh needs checking"
+        }
+        let summary = "Scheduled refresh enabled (\(frequency))"
+        guard let deadline = defaults.object(forKey: "liveContainerAutoRefreshTargetDeadline") as? Date,
+              deadline > Date() else { return summary }
+        return summary + ", next expected " + V3Localization.date(deadline, date: .abbreviated,
+            time: .shortened, language: .resolve(dateLocale.identifier))
+    }
+
+    private func setupButton(_ step: V3SetupOutstandingItem) -> some View {
+        Button {
+            NSLog("[V3_SETUP] OPEN source=home")
+            status.setupPresented = true
+        } label: {
+            HStack {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Finish Setup").font(.headline)
+                        if status.connected && !status.loading {
+                            V3LocalizedText(step.title).font(.subheadline).foregroundColor(.secondary)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } icon: { Image(systemName: "checklist").foregroundColor(.accentColor) }
+                Spacer()
+                Image(systemName: "chevron.forward").font(.caption.bold()).foregroundColor(.secondary)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var shortcuts: some View {
+        shortcut("Guests", count: sharedModel.apps.count, tab: .apps)
+        Divider()
+        shortcut("Sideloaded", count: status.connected ? status.installedAppCount : nil, tab: .apps)
+        Divider()
+        shortcut("Sources", count: status.connected ? status.sources.count : nil, tab: .sources)
+    }
+
+    private func shortcut(_ title: String, count: Int?, tab: LCTabIdentifier) -> some View {
+        Button { sharedModel.selectedTab = tab } label: {
+            VStack(spacing: 3) {
+                if let count {
+                    Text(verbatim: String(count)).font(.system(.title2, design: .rounded).bold())
+                        .foregroundColor(.accentColor)
+                } else {
+                    Text("Unknown").font(.subheadline)
+                }
+                V3LocalizedText(title).font(.caption).foregroundColor(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .top)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

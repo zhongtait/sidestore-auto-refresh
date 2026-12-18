@@ -59,6 +59,7 @@ jobs:
           python3 sidestore-auto-refresh/scripts/patch_anisette_autosync.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_cert_export_guidance.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_signing_state_reset.py LiveContainer
+          python3 sidestore-auto-refresh/scripts/patch_refresh_dashboard.py LiveContainer
 
       - name: Build Patched Components (TweakLoader, SideStoreSupport & LiveContainerSwiftUI)
         working-directory: LiveContainer
@@ -142,6 +143,7 @@ jobs:
               target_swiftui: [
                   b"resetEmbeddedSigningState",
                   b"Reset Saved Signing State",
+                  b"LC_HOME_REFRESH_OVERVIEW",
               ],
           }
           for bin_path, tokens in checks.items():

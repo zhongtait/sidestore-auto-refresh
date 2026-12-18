@@ -47,7 +47,8 @@ After editing either file, update its sha256 there and then `MANIFEST_SHA256` in
   ```
   git -C ../LiveContainer worktree add --detach /tmp/lc-pinned 5d2498d4dfffa14c031ca1481ab9f3417bfccc3f
   for s in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock \
-           patch_anisette_autosync patch_cert_export_guidance patch_signing_state_reset; do
+           patch_anisette_autosync patch_cert_export_guidance patch_signing_state_reset \
+           patch_refresh_dashboard; do
     python3 scripts/$s.py /tmp/lc-pinned; done
   git -C ../LiveContainer worktree remove --force /tmp/lc-pinned
   ```
