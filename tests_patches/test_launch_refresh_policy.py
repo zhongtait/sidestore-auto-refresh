@@ -12,22 +12,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.patch_launch_refresh_policy import (
-    ALARM_DISABLE_NEW,
-    ALARM_DISABLE_OLD,
-    MARKER,
-    POLICY_NEW,
-    POLICY_OLD,
-    RECOVER_NEW,
-    RECOVER_OLD,
-    RETRY_CATCH_NEW,
-    RETRY_CATCH_OLD,
-    RETRY_EXPIRE_NEW,
-    RETRY_EXPIRE_OLD,
-    SCHEDULE_ADVANCE_NEW,
-    SCHEDULE_ADVANCE_OLD,
-    patch_repository,
-)
+from scripts import patch_launch_refresh_policy as patch
+from tests.support.product_sources import SOURCES, declaration_end
 
 POLICY_HARNESS = """
 import Foundation
@@ -57,6 +43,9 @@ print(attempts.map {
     LiveContainerRefreshPolicy.attemptConsumesScheduledTarget(frequency: $0.0, target: target,
         attempt: target.addingTimeInterval($0.1 * hour), succeeded: $0.2, lead: hour) ? "1" : "0"
 }.joined())
+print([-3601.0, -3600, -1, 0, 3599, 3600].map {
+    LiveContainerRefreshPolicy.inScheduledWindow(now.addingTimeInterval($0), target: target, lead: hour) ? "1" : "0"
+}.joined())
 """
 
 # The shipped recoverAfterLaunchOrResume() and schedule() fragments run inside a stand-in
@@ -72,6 +61,14 @@ final class UIApplication {
     enum State { case active, inactive, background }
     static let shared = UIApplication()
     var applicationState = State.active
+}
+
+enum LiveContainerNetworkPreflight {
+    static var pending = false
+    static func consumePendingReturn() -> Bool {
+        defer { pending = false }
+        return pending
+    }
 }
 
 struct LiveContainerHostProfile {
@@ -96,12 +93,21 @@ enum Scheduler {
     static var firstScheduledTime = Date()
     static var period: TimeInterval = 86_400
     static var launchAttempts = 0
+    static var activeRun: UUID?
+    static var automaticRun: UUID?
+    static var warningDate = Date()
 
-    // Shadows Swift's Task inside the scheduler: a launch attempt is counted, not run.
+    // Count VPN returns separately from normal foreground admissions.
     struct Task {
         @discardableResult init(_ operation: @escaping @MainActor () async -> Void) { Scheduler.launchAttempts += 1 }
     }
     static func execute(source: String) async {}
+    static func handle(_ task: Any?, source: String) {
+        precondition(source == "launch_or_resume")
+        launchAttempts += 1
+        let manual = false, onOpen = true, now = Date()
+__CLAIM__
+    }
     static func observeMissedDeadline(now: Date) {}
 
     // Scheduled times repeat every period (a day, or a week) from firstScheduledTime; an
@@ -115,12 +121,14 @@ enum Scheduler {
             : firstScheduledTime.addingTimeInterval((floor(elapsed / period) + 1) * period)
     }
 
-    private static func compactWorkIsDue(now: Date) -> Bool {
-        LiveContainerRefreshPolicy.workIsDue(now: now,
+__DEADLINE_POLICY__
+
+__COMPACT__
+        return LiveContainerRefreshPolicy.workIsDue(now: now,
             eligible: defaults.object(forKey: earliestEligibleKey) as? Date,
             retry: defaults.object(forKey: nextRetryKey) as? Date,
             pendingHandoff: false,
-            retryExhausted: defaults.bool(forKey: retryExhaustedKey), manual: false)
+            retryExhausted: defaults.bool(forKey: retryExhaustedKey), manual: manual)
     }
     static func scheduledWorkIsDue() -> Bool { compactWorkIsDue(now: Date()) }
 
@@ -131,13 +139,7 @@ __RECOVER__
     static func schedule() {
         let now = Date()
 __SCHEDULE__
-            // Initial schedule creation must not erase a just-recorded failure/backoff.
-            if advancingExistingWindow {
-                defaults.removeObject(forKey: nextRetryKey)
-                defaults.set(false, forKey: retryExhaustedKey)
-                defaults.set(0, forKey: retryCountKey)
-            }
-        }
+        warningDate = windowEnd(deadline)
     }
 
     // execute(): beginRun, the catch block of a daily schedule, then the deferred schedule().
@@ -156,7 +158,7 @@ __SCHEDULE__
         defaults.removeObject(forKey: nextRetryKey)
         defaults.set(0, forKey: retryCountKey)
         defaults.set(false, forKey: retryExhaustedKey)
-        defaults.set(Date(), forKey: lastSuccessfulKey)
+__SUCCESS__
         if let deadline = defaults.object(forKey: deadlineKey) as? Date {
             defaults.set(deadline, forKey: satisfiedDeadlineKey)
         }
@@ -165,8 +167,7 @@ __SCHEDULE__
 
     // scheduleChanged(): the user edits the schedule.
     static func scheduleChanged() {
-        defaults.removeObject(forKey: deadlineKey)
-        defaults.removeObject(forKey: satisfiedDeadlineKey)
+__CHANGED__
         defaults.set(false, forKey: retryExhaustedKey)
         defaults.set(0, forKey: retryCountKey)
         schedule()
@@ -224,12 +225,44 @@ var out: [String: Any] = [:]
 
 // A refresh renews the profile in the device's profile store, not the one inside the bundle.
 start(lastSuccessDaysAgo: 1, hoursToScheduledTime: 20, bundledProfileExpiresInDays: -2)
+d.set("interval", forKey: Scheduler.frequencyKey)
+Scheduler.scheduleChanged()
 out["stale_profile_starts_refresh"] = opensApp()
 out["stale_profile_reads"] = LiveContainerHostProfile.reads
 
-// A failed launch attempt is not repeated on every launch; the scheduled attempt stays.
+// Yesterday's verified renewal never makes a daily schedule wait four days.
+start(lastSuccessDaysAgo: 1, hoursToScheduledTime: 0.5)
+var daily: [Bool] = []
+for _ in 0..<4 {
+    daily.append(Scheduler.scheduledWorkIsDue())
+    Scheduler.attemptSucceeds()
+    wait(hours: 24)
+}
+out["consecutive_daily"] = daily
+
+// The four-day exception applies to an actual open, not an OS wake. The
+// bundled profile is stale and must not move this threshold forward.
+start(lastSuccessDaysAgo: 95.5 / 24, hoursToScheduledTime: 20)
+out["before_four_days"] = opensApp()
+wait(hours: 0.5)
+UIApplication.shared.applicationState = .background
+out["four_days_background_launch"] = opensApp()
+UIApplication.shared.applicationState = .active
+out["four_days_background_task"] = Scheduler.scheduledWorkIsDue()
+d.set(false, forKey: Scheduler.enabledKey)
+out["four_days_disabled"] = opensApp()
+d.set(true, forKey: Scheduler.enabledKey)
+out["four_days_open"] = opensApp()
+out["four_days_profile_reads"] = LiveContainerHostProfile.reads
+Scheduler.attemptSucceeds()
+out["after_catch_up_open"] = opensApp()
+out["after_catch_up_target"] = hoursToTarget()
+
+// An unsuccessful out-of-window catch-up holds further opens, but does not
+// use up the real daily occurrence.
 start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 20)
 out["retry_first_open"] = opensApp()
+out["early_background_due"] = Scheduler.scheduledWorkIsDue()
 Scheduler.attemptFails()
 out["retry_second_open"] = opensApp()
 wait(hours: 10)
@@ -237,35 +270,56 @@ out["retry_open_after_10h"] = opensApp()
 out["retry_target_kept"] = hoursToTarget()
 wait(hours: 9.5)
 out["retry_scheduled_due_in_window"] = Scheduler.scheduledWorkIsDue()
+out["due_foreground_in_window"] = opensApp()
+out["second_foreground_in_window"] = opensApp()
+out["background_after_foreground"] = Scheduler.scheduledWorkIsDue()
 
 // A failure inside the window uses the time up, and it stays used up.
 start(lastSuccessDaysAgo: 1, hoursToScheduledTime: 0.5)
+out["warning_offset"] = Scheduler.warningDate.timeIntervalSince(Scheduler.firstScheduledTime)
 Scheduler.attemptFails()
 out["window_failure_target"] = hoursToTarget()
 Scheduler.schedule()
 out["window_failure_target_after_reschedule"] = hoursToTarget()
 
-// After a failed scheduled attempt: one launch attempt, then none until the next window.
+// Never replay a consumed window. After it closes, an overdue foreground
+// catch-up is still allowed once.
 start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 0.5)
 Scheduler.attemptFails()
+out["after_scheduled_failure_immediate"] = opensApp()
 wait(hours: 3)
 out["after_scheduled_failure_first_open"] = opensApp()
-Scheduler.attemptFails()
 out["after_scheduled_failure_second_open"] = opensApp()
 out["after_scheduled_failure_target"] = hoursToTarget()
 
 // A background launch belongs to the background task and never starts a launch refresh.
-start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 20)
+start(lastSuccessDaysAgo: 1, hoursToScheduledTime: 0.5)
 UIApplication.shared.applicationState = .background
 out["background_launch_starts_refresh"] = opensApp()
+UIApplication.shared.applicationState = .inactive
+out["inactive_launch_starts_refresh"] = opensApp()
 UIApplication.shared.applicationState = .active
 out["foreground_after_background_starts_refresh"] = opensApp()
 
-// Without a recorded success the bundled profile decides.
+start(lastSuccessDaysAgo: nil, hoursToScheduledTime: 20)
+LiveContainerNetworkPreflight.pending = true
+UIApplication.shared.applicationState = .background
+out["background_consumes_vpn_return"] = opensApp()
+UIApplication.shared.applicationState = .active
+out["foreground_consumes_vpn_return"] = opensApp()
+out["vpn_return_replayed"] = opensApp()
+
+// Only interval launch fallback consults the bundled profile.
 start(lastSuccessDaysAgo: nil, hoursToScheduledTime: 20, bundledProfileExpiresInDays: 2)
+out["calendar_no_record_expiring_profile"] = opensApp()
+out["calendar_no_record_reads"] = LiveContainerHostProfile.reads
+d.set("interval", forKey: Scheduler.frequencyKey)
+Scheduler.scheduleChanged()
 out["no_record_expiring_profile"] = opensApp()
 out["no_record_reads"] = LiveContainerHostProfile.reads
 start(lastSuccessDaysAgo: nil, hoursToScheduledTime: 20, bundledProfileExpiresInDays: 5)
+d.set("interval", forKey: Scheduler.frequencyKey)
+Scheduler.scheduleChanged()
 out["no_record_fresh_profile"] = opensApp()
 
 // A target older builds pushed days ahead returns to the next time that is not used up.
@@ -288,30 +342,49 @@ out["late_success_target"] = hoursToTarget()
 Scheduler.schedule()
 out["late_success_target_after_reschedule"] = hoursToTarget()
 
-// A missed time followed by a failed launch attempt: no second attempt.
+// Missing yesterday must not suppress a wake in today's window.
 start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 20)
 wait(hours: 23)
 out["missed_first_open"] = opensApp()
-Scheduler.attemptFails()
-out["missed_target_after_failure"] = hoursToTarget()
+out["missed_target"] = hoursToTarget()
 out["missed_second_open"] = opensApp()
+start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 1)
+wait(hours: 25.5)
+out["missed_day_now_in_window"] = Scheduler.scheduledWorkIsDue()
+out["missed_day_pulls_to_today"] = hoursToTarget()
 
-// Editing the schedule starts fresh.
-start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 20)
+// A new target replaces the old attempt hold and backoff; stale requests
+// cannot bypass a new target that is still hours away.
+start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 0.5)
 _ = opensApp()
-Scheduler.attemptFails()
+Scheduler.firstScheduledTime = Date().addingTimeInterval(20 * hour)
+Scheduler.scheduleChanged()
+out["early_after_schedule_change"] = Scheduler.scheduledWorkIsDue()
+d.set(Date().addingTimeInterval(8 * hour), forKey: Scheduler.nextRetryKey)
+Scheduler.firstScheduledTime = Date().addingTimeInterval(0.5 * hour)
 Scheduler.scheduleChanged()
 out["open_after_schedule_change"] = opensApp()
 
-// A weekly schedule holds launch attempts for a day at most.
-start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 100, weekly: true)
-_ = opensApp()
-Scheduler.attemptFails()
+// A weekly target and a four-day catch-up have independent due dates.
+start(lastSuccessDaysAgo: 3, hoursToScheduledTime: 100, weekly: true)
 wait(hours: 23)
 out["weekly_open_after_23h"] = opensApp()
 wait(hours: 2)
 out["weekly_open_after_25h"] = opensApp()
+Scheduler.attemptFails()
 out["weekly_target_kept"] = hoursToTarget()
+wait(hours: 25)
+out["weekly_no_daily_retry"] = opensApp()
+wait(hours: 50.5)
+out["weekly_late_in_window"] = opensApp()
+out["weekly_after_use"] = hoursToTarget()
+Scheduler.attemptSucceeds()
+wait(hours: 25)
+out["weekly_after_used_day"] = opensApp()
+wait(hours: 71)
+out["weekly_after_four_days"] = opensApp()
+Scheduler.attemptSucceeds()
+out["weekly_target_after_catch_up"] = hoursToTarget()
 
 // Every-six-hours schedules keep upstream behavior.
 start(lastSuccessDaysAgo: 1, hoursToScheduledTime: 20)
@@ -320,6 +393,7 @@ d.set(true, forKey: Scheduler.retryExhaustedKey)
 Scheduler.schedule()
 out["interval_exhausted_stays"] = d.bool(forKey: Scheduler.retryExhaustedKey)
 out["interval_target"] = hoursToTarget()
+out["interval_warning_offset"] = Scheduler.warningDate.timeIntervalSince(Scheduler.firstScheduledTime)
 
 start(lastSuccessDaysAgo: 1, hoursToScheduledTime: 20)
 d.set("interval", forKey: Scheduler.frequencyKey)
@@ -334,7 +408,7 @@ print(String(data: try! JSONSerialization.data(withJSONObject: out, options: [.s
 """
 
 
-def _compile_and_run(test: unittest.TestCase, source_text: str) -> str:
+def _compile_and_run(test: unittest.TestCase, source_text: str, *, async_main=False) -> str:
     swiftc = shutil.which("swiftc")
     if not swiftc:
         test.skipTest("swiftc is required for the refresh policy harness")
@@ -342,9 +416,442 @@ def _compile_and_run(test: unittest.TestCase, source_text: str) -> str:
         source = Path(tmp) / "main.swift"
         binary = Path(tmp) / "harness"
         source.write_text(source_text, encoding="utf-8")
-        built = subprocess.run([swiftc, str(source), "-o", str(binary)], capture_output=True, text=True)
+        flags = ["-swift-version", "5"] + (["-parse-as-library"] if async_main else [])
+        built = subprocess.run([swiftc, *flags, str(source), "-o", str(binary)], capture_output=True, text=True)
         test.assertEqual(built.returncode, 0, built.stderr)
-        return subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)
+        test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+
+# Suspend the external operations at known boundaries. The patched scheduler,
+# including its task callbacks, ledger, verification and recovery, runs unchanged.
+BACKGROUND_HARNESS = r"""
+enum V3SharedRefreshStore {
+    static let suite = "test.lc.delivery." + UUID().uuidString
+    static let defaults = UserDefaults(suiteName: suite)!
+    static let isAvailable = true
+    static let unavailableMessage = "Unavailable"
+}
+
+extension UIApplication {
+    enum State { case active, inactive, background }
+    static var state = State.background
+    var applicationState: State { Self.state }
+}
+
+final class ProcessingWindow: BGProcessingTask {
+    var beforeCompletion: ((Bool) -> Void)?
+    override func setTaskCompleted(success: Bool) {
+        beforeCompletion?(success)
+        super.setTaskCompleted(success: success)
+    }
+}
+
+@MainActor enum LiveContainerRefreshBridge {
+    enum Stop { case none, network, connecting, dispatched, delivered }
+    static var stop = Stop.none
+    static var waiting: CheckedContinuation<Void, Never>?
+    static var calls = 0
+
+    static func pause(_ phase: Stop) async throws {
+        if stop == phase {
+            await withCheckedContinuation { waiting = $0 }
+            try Task.checkCancellation()
+        }
+    }
+    static func resume() {
+        let pending = waiting!
+        waiting = nil
+        pending.resume()
+    }
+    static func commandCompleted(_ runID: String, defaults: UserDefaults) {
+__CALLBACK_RECEIPT__
+    }
+    static func refreshAllApps(runID: UUID) async throws {
+        calls += 1
+        let d = LiveContainerAutoRefreshScheduler.defaults
+        try await pause(.connecting)
+        d.set(runID.uuidString, forKey: LiveContainerAutoRefreshScheduler.uncertainMutationKey)
+        try await pause(.dispatched)
+        try await FixtureResults.refreshAllApps(runID: runID)
+        d.removeObject(forKey: LiveContainerAutoRefreshScheduler.uncertainMutationKey)
+        if !FixtureResults.incomplete { commandCompleted(runID.uuidString, defaults: d) }
+        try await pause(.delivered)
+    }
+}
+
+extension LiveContainerAutoRefreshScheduler {
+    typealias Bridge = LiveContainerRefreshBridge
+    static func until(_ condition: () -> Bool) async {
+        for _ in 0..<1000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        preconditionFailure("The expected background callback never arrived")
+    }
+    @discardableResult
+    static func arm(_ stop: Bridge.Stop, minutes: Int = 30, frequency: String = "daily") -> Date {
+        precondition(activeRun == nil && automaticRun == nil && Bridge.waiting == nil)
+        defaults.removePersistentDomain(forName: V3SharedRefreshStore.suite)
+        UIApplication.state = .background
+        Bridge.stop = stop
+        Bridge.calls = 0
+        LiveContainerNetworkPreflight.checks = 0
+        LiveContainerNetworkPreflight.error = nil
+        FixtureResults.incomplete = false
+        BGTaskScheduler.shared.requests = []
+        identifiers = LiveContainerRefreshTaskIdentifiers(processing: "processing", watchdog: "watchdog")
+        processingRegistered = true
+        watchdogRegistered = true
+        defaults.set(true, forKey: enabledKey)
+        defaults.set(frequency, forKey: frequencyKey)
+        defaults.set(Date().addingTimeInterval(-5 * 86400), forKey: lastSuccessfulKey)
+        let time = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        let parts = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute, .weekday], from: time)
+        defaults.set(parts.hour! * 60 + parts.minute!, forKey: minutesKey)
+        defaults.set(parts.weekday!, forKey: weekdayKey)
+        let target = nextDate(after: time.addingTimeInterval(-90))
+        defaults.set(target, forKey: deadlineKey)
+        return target
+    }
+
+    static func exerciseGrants() async {
+        // A delayed or early grant must not run even if the profile is old.
+        for minutes in [-100, 120] {
+            arm(.none, minutes: minutes)
+            let task = BGProcessingTask()
+            handle(task, source: "bgprocessing")
+            await until { automaticRun == nil }
+            precondition(task.completions == [true] && LiveContainerNetworkPreflight.checks == 0)
+            let next = defaults.object(forKey: deadlineKey) as! Date
+            precondition(next.timeIntervalSinceNow > leadTime)
+            let requests = BGTaskScheduler.shared.requests
+            precondition(requests.first?.earliestBeginDate == next.addingTimeInterval(-leadTime))
+            precondition(requests.last?.earliestBeginDate == next)
+            let history = defaults.array(forKey: historyKey) as? [[String: String]] ?? []
+            precondition(history.filter { $0["result"] == "missed_window" }.count == (minutes < 0 ? 1 : 0))
+        }
+
+        // Only the watchdog was delivered, 30 minutes late. It is still a usable
+        // opportunity, without first declaring the entire window missed.
+        arm(.none, minutes: -30)
+        let fallback = BGAppRefreshTask()
+        handle(fallback, source: "bgapprefresh")
+        await until { automaticRun == nil }
+        precondition(fallback.completions == [true] && Bridge.calls == 1)
+        precondition(defaults.string(forKey: lastResultKey) == "verified")
+        precondition(defaults.object(forKey: warnedDeadlineKey) == nil)
+
+        // A foreground launch and either BG grant may arrive in any order.
+        for foregroundFirst in [true, false] {
+            arm(.dispatched)
+            let primary = BGProcessingTask(), backup = BGAppRefreshTask()
+            if foregroundFirst {
+                UIApplication.state = .active
+                recoverAfterLaunchOrResume()
+            } else {
+                handle(primary, source: "bgprocessing")
+            }
+            await until { Bridge.waiting != nil }
+            UIApplication.state = .background
+            if foregroundFirst { handle(primary, source: "bgprocessing") }
+            handle(backup, source: "bgapprefresh")
+            precondition(backup.completions.isEmpty && primary.completions.isEmpty)
+            primary.expirationHandler!()
+            await until { !primary.completions.isEmpty }
+            precondition(primary.completions == [false] && backup.completions.isEmpty && activeRun != nil)
+            Bridge.resume()
+            await until { automaticRun == nil }
+            precondition(backup.completions == [true] && Bridge.calls == 1)
+            precondition(runLedger().count == 1 && defaults.string(forKey: lastResultKey) == "verified")
+        }
+
+        arm(.dispatched)
+        let waking = BGProcessingTask()
+        handle(waking, source: "bgprocessing")
+        await until { Bridge.waiting != nil }
+        UIApplication.state = .active
+        waking.expirationHandler!()
+        await until { !waking.completions.isEmpty }
+        recoverAfterLaunchOrResume()
+        precondition(activeRun != nil && Bridge.calls == 1)
+        Bridge.resume()
+        await until { automaticRun == nil }
+        precondition(defaults.string(forKey: lastResultKey) == "verified" && waking.completions == [false])
+    }
+
+    static func exerciseForegroundCatchUp() async {
+        for frequency in ["daily", "weekly"] {
+            let target = arm(.none, minutes: 8 * 60, frequency: frequency)
+            UIApplication.state = .active
+            defaults.set(UUID().uuidString, forKey: uncertainMutationKey)
+            recoverAfterLaunchOrResume()
+            precondition(automaticRun == nil)
+            defaults.removeObject(forKey: uncertainMutationKey)
+            recoverAfterLaunchOrResume()
+            recoverAfterLaunchOrResume()
+            await until { automaticRun == nil }
+            precondition(Bridge.calls == 1 && defaults.string(forKey: lastResultKey) == "verified")
+            precondition(defaults.object(forKey: deadlineKey) as? Date == target)
+            precondition(defaults.object(forKey: LiveContainerRefreshPolicy.usedTargetKey) == nil)
+            precondition(defaults.object(forKey: LiveContainerRefreshPolicy.launchHoldKey) == nil)
+            precondition(BGTaskScheduler.shared.requests.first?.earliestBeginDate == target.addingTimeInterval(-leadTime))
+        }
+
+        // The active scene can disappear while its launch work is queued. An
+        // overlapping BG grant must not inherit permission to run out of hours.
+        arm(.none, minutes: 150)
+        UIApplication.state = .active
+        recoverAfterLaunchOrResume()
+        precondition(automaticRun != nil)
+        UIApplication.state = .background
+        let early = BGProcessingTask()
+        handle(early, source: "bgprocessing")
+        await until { automaticRun == nil }
+        precondition(early.completions == [true] && LiveContainerNetworkPreflight.checks == 0)
+
+        UIApplication.state = .active
+        LiveContainerNetworkPreflight.error = NSError(domain: "LiveContainerRefresh.Network", code: 1)
+        recoverAfterLaunchOrResume()
+        await until { automaticRun == nil }
+        precondition(LiveContainerNetworkPreflight.checks == 1 && Bridge.calls == 0)
+        defaults.set(Date().addingTimeInterval(-600), forKey: lastAttemptKey)
+        recoverAfterLaunchOrResume()
+        precondition(automaticRun == nil && defaults.object(forKey: LiveContainerRefreshPolicy.usedTargetKey) == nil)
+
+        // A real scheduled delivery uses yesterday's success, not the launch threshold.
+        arm(.none)
+        defaults.set(Date().addingTimeInterval(-86400), forKey: lastSuccessfulKey)
+        let daily = BGProcessingTask()
+        handle(daily, source: "bgprocessing")
+        await until { automaticRun == nil }
+        precondition(daily.completions == [true] && Bridge.calls == 1)
+    }
+
+    static func exerciseExpiration() async {
+        for (boundary, code) in [(Bridge.Stop.network, "SS-NET-C04"), (.connecting, "SS-READY-C04"),
+                                 (.dispatched, "SS-CMD-C04")] {
+            let target = arm(boundary)
+            let window = ProcessingWindow()
+            handle(window, source: "bgprocessing")
+            await until { Bridge.waiting != nil }
+            let work = automaticRun!.work!, runID = activeRun!.uuidString
+            let expire = window.expirationHandler!
+            window.beforeCompletion = { success in
+                precondition(!success && activeRun == nil)
+                precondition(runLedger()[runID]?["state"] as? String == "failed")
+                precondition(defaults.string(forKey: lastResultKey) == "expired")
+                precondition(defaults.string(forKey: lastErrorKey)?.contains(code) == true)
+                let history = defaults.array(forKey: historyKey) as! [[String: String]]
+                precondition(history.first?["technical"]?.contains("elapsed_s=") == true)
+                precondition(defaults.object(forKey: nextRetryKey) == nil)
+                precondition(defaults.object(forKey: deadlineKey) as? Date == nextDate(after: target))
+                precondition((defaults.string(forKey: uncertainMutationKey) == runID) == (boundary == .dispatched))
+            }
+            expire()
+            await until { !window.completions.isEmpty }
+            Bridge.resume()
+            await work.value
+            precondition(window.completions == [false])
+
+            // Simulate the matching recovery hold being reconciled and the app
+            // opening after the one-minute coalescing guard has elapsed.
+            defaults.removeObject(forKey: uncertainMutationKey)
+            defaults.set(Date().addingTimeInterval(-600), forKey: lastAttemptKey)
+            UIApplication.state = .active
+            schedule()
+            recoverAfterLaunchOrResume()
+            precondition(automaticRun == nil)
+            let stale = BGAppRefreshTask()
+            handle(stale, source: "bgapprefresh")
+            await until { automaticRun == nil }
+            precondition(stale.completions == [true] && LiveContainerNetworkPreflight.checks == 1)
+            precondition(runLedger().count == 1 && defaults.string(forKey: lastResultKey) == "expired")
+
+            // A queued, stale expiration cannot fail a newer manual run.
+            let manual = beginRun(source: "manual", manual: true)!
+            expire()
+            await Task.yield()
+            precondition(activeRun == manual && window.completions == [false])
+            endRun(manual)
+        }
+
+        // Only interval schedules retain a bounded pre-dispatch backoff.
+        arm(.network, frequency: "interval")
+        let interval = BGProcessingTask()
+        handle(interval, source: "bgprocessing")
+        await until { Bridge.waiting != nil }
+        let work = automaticRun!.work!
+        interval.expirationHandler!()
+        await until { !interval.completions.isEmpty }
+        let retry = defaults.object(forKey: nextRetryKey) as! Date
+        precondition((290...300).contains(retry.timeIntervalSinceNow) && !compactWorkIsDue(now: Date()))
+        Bridge.resume()
+        await work.value
+
+        arm(.dispatched, frequency: "interval")
+        let dispatched = BGProcessingTask()
+        handle(dispatched, source: "bgprocessing")
+        await until { Bridge.waiting != nil }
+        let interrupted = automaticRun!.work!
+        dispatched.expirationHandler!()
+        await until { !dispatched.completions.isEmpty }
+        Bridge.resume()
+        await interrupted.value
+        defaults.removeObject(forKey: uncertainMutationKey)
+        UIApplication.state = .active
+        recoverAfterLaunchOrResume()
+        precondition(automaticRun == nil && defaults.object(forKey: nextRetryKey) == nil)
+        let eligible = defaults.object(forKey: earliestEligibleKey) as! Date
+        precondition((21590...21600).contains(eligible.timeIntervalSinceNow))
+    }
+
+    static func exerciseVerificationRace() async {
+        for result in ["verified", "incomplete", "stale", "noCallback", "uncertain", "handoff"] {
+            arm(.delivered, frequency: "weekly")
+            FixtureResults.incomplete = result == "incomplete"
+            let task = BGProcessingTask()
+            handle(task, source: "bgprocessing")
+            await until { Bridge.waiting != nil }
+            let work = automaticRun!.work!, id = activeRun!.uuidString
+            if result == "stale" {
+                var stale = defaults.dictionary(forKey: verificationKey)!
+                stale["run_id"] = UUID().uuidString
+                defaults.set(stale, forKey: verificationKey)
+            }
+            if result == "noCallback" { defaults.removeObject(forKey: "liveContainerAutoRefreshReceivedRunID") }
+            if result == "uncertain" { defaults.set(id, forKey: uncertainMutationKey) }
+            if result == "handoff" {
+                defaults.set(true, forKey: hostHandoffKey)
+                defaults.set(id, forKey: hostHandoffRunKey)
+            }
+            task.expirationHandler!()
+            await until { !task.completions.isEmpty }
+            Bridge.resume()
+            await work.value
+            precondition(task.completions == [result == "verified"] && activeRun == nil)
+            let state = runLedger()[id]?["state"] as? String
+            precondition(state == (result == "verified" ? "completed" : result == "handoff" ? "verifying" : "failed"))
+            let last = defaults.object(forKey: lastSuccessfulKey) as! Date
+            precondition((last.timeIntervalSinceNow > -60) == (result == "verified"))
+            precondition(defaults.object(forKey: nextRetryKey) == nil)
+        }
+    }
+
+    static func exerciseRelaunch() async {
+        // Simulate process loss with the active ledger still durable, before
+        // either execution-window callback could run.
+        for result in ["lost", "handoff", "delivered"] {
+            let target = arm(.none)
+            let id = beginRun(source: "bgprocessing", manual: false)!
+            if result == "delivered" { try! await Bridge.refreshAllApps(runID: id) }
+            if result == "handoff" {
+                defaults.set(true, forKey: hostHandoffKey)
+                defaults.set(id.uuidString, forKey: hostHandoffRunKey)
+            }
+            activeRun = nil
+            registered = false
+            register()
+            let state = runLedger()[id.uuidString]?["state"] as? String
+            precondition(state == (result == "delivered" ? "completed" : result == "handoff" ? "verifying" : "failed"))
+            precondition(defaults.string(forKey: activeRunKey) == nil)
+            if result == "lost" {
+                let failure = defaults.dictionary(forKey: currentRunFailureKey)!
+                precondition(failure["retryable"] as? Bool == false)
+                precondition((failure["message"] as? String)?.contains("SS-VERIFY-C") == true)
+                // A user check is not proof of renewal. No background requests
+                // should be queued until a successful explicit refresh.
+                let ticket = uncertaintyTicket()!
+                precondition(acknowledgeUncertaintyAfterUserDeviceCheck(ticket))
+                defaults.set(Date().addingTimeInterval(-600), forKey: lastAttemptKey)
+                UIApplication.state = .active
+                recoverAfterLaunchOrResume()
+                schedule()
+                precondition(automaticRun == nil && defaults.object(forKey: deadlineKey) as? Date == nextDate(after: target))
+                precondition(BGTaskScheduler.shared.requests.isEmpty)
+                let manual = await execute(source: "manual")
+                precondition(manual && !defaults.bool(forKey: manualOnlyAfterUncertaintyKey))
+                precondition(!BGTaskScheduler.shared.requests.isEmpty)
+            }
+        }
+    }
+
+    static func exercisePreflight() async {
+        let target = arm(.none)
+        LiveContainerNetworkPreflight.error = NSError(domain: "LiveContainerRefresh.Network", code: 2)
+        let task = BGProcessingTask()
+        handle(task, source: "bgprocessing")
+        await until { automaticRun == nil }
+        precondition(task.completions == [false] && Bridge.calls == 0)
+        precondition(defaults.string(forKey: healthStateKey) == "VPN_UNAVAILABLE")
+        precondition(defaults.object(forKey: nextRetryKey) == nil)
+        precondition(defaults.object(forKey: deadlineKey) as? Date == nextDate(after: target))
+        arm(.none, minutes: 150)
+        UIApplication.state = .active
+        let ok = await execute(source: "manual")
+        precondition(ok && Bridge.calls == 1)
+    }
+}
+
+@main struct DeliveryTests {
+    @MainActor static func main() async {
+        defer { V3SharedRefreshStore.defaults.removePersistentDomain(forName: V3SharedRefreshStore.suite) }
+        await LiveContainerAutoRefreshScheduler.exerciseGrants()
+        await LiveContainerAutoRefreshScheduler.exerciseForegroundCatchUp()
+        await LiveContainerAutoRefreshScheduler.exerciseExpiration()
+        await LiveContainerAutoRefreshScheduler.exerciseVerificationRace()
+        await LiveContainerAutoRefreshScheduler.exerciseRelaunch()
+        await LiveContainerAutoRefreshScheduler.exercisePreflight()
+        print("BACKGROUND_DELIVERY_PASS")
+    }
+}
+"""
+
+
+class PinnedSchedulerTests(unittest.TestCase):
+    """CI checks out the actual owner alongside this repository before patch tests."""
+
+    def test_background_delivery_and_expiration(self):
+        owner = REPO_ROOT.parent / "LiveContainer"
+        pin = "5d2498d4dfffa14c031ca1481ab9f3417bfccc3f"
+        if not (owner / ".git").exists():
+            self.skipTest("Pinned LiveContainer checkout unavailable")
+
+        def original(path):
+            return subprocess.check_output(["git", "-C", str(owner), "show", f"{pin}:{path}"]).decode()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path in patch.PATCHES:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(original(path), encoding="utf-8")
+            self.assertTrue(patch.patch_repository(root))
+            app = (root / patch.APP_PATH).read_text(encoding="utf-8")
+            support = (root / patch.SUPPORT_PATH).read_text(encoding="utf-8")
+
+        # Reuse the maintained declaration boundaries, but take the scheduler
+        # from the patched owner rather than a template or the upstream blob.
+        sources = {str(patch.APP_PATH): app, str(patch.SUPPORT_PATH): support,
+                   "LiveContainerSwiftUI/Views/V3UnifiedShell.swift": original("LiveContainerSwiftUI/Views/V3UnifiedShell.swift")}
+        chunks = []
+        for role in ("combined_failure", "v3_wire_contract", "host_behavioral_primitives",
+                     "livecontainer_refresh_policy", "livecontainer_vpn_recovery", "livecontainer_refresh_scheduler"):
+            _, path, start, end, imports = SOURCES[role + ".swift"]
+            text = sources[path]
+            chunks.extend([imports, text[text.index(start):declaration_end(text, text.index(end))]])
+        begin = support.index("public enum V3RefreshNotificationLocalization {")
+        chunks.extend([support[begin:declaration_end(support, begin)], original("LiveContainerSwiftUI/Utilities/V3Localization.swift")])
+        stubs = (REPO_ROOT / "tests/fixtures/livecontainer_scheduler_stubs.swift").read_text(encoding="utf-8")
+        stubs = stubs[stubs.index("@MainActor enum LiveContainerNetworkPreflight {"):]
+        stubs = stubs.replace("enum LiveContainerRefreshBridge {", "enum FixtureResults {")
+        stubs = stubs.replace("        checks += 1", """        let d = LiveContainerAutoRefreshScheduler.defaults
+        precondition(allowForegroundActivation == (d.string(forKey: LiveContainerAutoRefreshScheduler.activeManualOriginRunKey) == runID))
+        checks += 1
+        try await LiveContainerRefreshBridge.pause(.network)""")
+        chunks.extend([stubs, BACKGROUND_HARNESS.replace("__CALLBACK_RECEIPT__", patch.CALLBACK_RECEIPT)])
+        output = _compile_and_run(self, "\n".join(chunks), async_main=True)
+        self.assertIn("BACKGROUND_DELIVERY_PASS", output)
 
 
 class SchedulerBehaviorTests(unittest.TestCase):
@@ -355,8 +862,14 @@ class SchedulerBehaviorTests(unittest.TestCase):
     def run_harness(self) -> dict:
         cls = type(self)
         if cls.results is None:
-            source_text = (SCHEDULER_HARNESS.replace("__POLICY__", POLICY_NEW)
-                           .replace("__RECOVER__", RECOVER_NEW).replace("__SCHEDULE__", SCHEDULE_ADVANCE_NEW))
+            source_text = (SCHEDULER_HARNESS.replace("__POLICY__", patch.POLICY_NEW)
+                           .replace("__CLAIM__", patch.CLAIM_TARGET)
+                           .replace("__SUCCESS__", patch.SUCCESS_NEW)
+                           .replace("__DEADLINE_POLICY__", patch.DEADLINE_POLICY)
+                           .replace("__COMPACT__", patch.COMPACT_NEW)
+                           .replace("__RECOVER__", patch.RECOVER_NEW)
+                           .replace("__CHANGED__", patch.SCHEDULE_CHANGED_NEW)
+                           .replace("__SCHEDULE__", patch.SCHEDULE_ADVANCE_NEW))
             cls.results = json.loads(_compile_and_run(self, source_text))
         return cls.results
 
@@ -364,28 +877,63 @@ class SchedulerBehaviorTests(unittest.TestCase):
         results = self.run_harness()
         self.assertFalse(results["stale_profile_starts_refresh"])
         self.assertEqual(results["stale_profile_reads"], 0)
+        self.assertFalse(results["calendar_no_record_expiring_profile"])
+        self.assertEqual(results["calendar_no_record_reads"], 0)
         self.assertTrue(results["no_record_expiring_profile"])
         self.assertEqual(results["no_record_reads"], 1)
         self.assertFalse(results["no_record_fresh_profile"])
 
-    def test_failed_launch_attempt_is_not_repeated_on_every_launch(self):
+    def test_calendar_frequency_and_four_day_open_are_independent(self):
+        results = self.run_harness()
+        self.assertEqual(results["consecutive_daily"], [True] * 4)
+        self.assertFalse(results["before_four_days"])
+        self.assertFalse(results["four_days_background_launch"])
+        self.assertFalse(results["four_days_background_task"])
+        self.assertFalse(results["four_days_disabled"])
+        self.assertTrue(results["four_days_open"])
+        self.assertEqual(results["four_days_profile_reads"], 0)
+        self.assertFalse(results["after_catch_up_open"])
+        self.assertEqual(results["after_catch_up_target"], 19.5)
+
+    def test_failed_foreground_catch_up_keeps_the_daily_occurrence(self):
         results = self.run_harness()
         self.assertTrue(results["retry_first_open"])
+        self.assertFalse(results["early_background_due"])
         self.assertFalse(results["retry_second_open"])
         self.assertFalse(results["retry_open_after_10h"])
         # The failure did not cost the scheduled attempt.
         self.assertEqual(results["retry_target_kept"], 10.0)
         self.assertTrue(results["retry_scheduled_due_in_window"])
+        self.assertTrue(results["due_foreground_in_window"])
+        self.assertFalse(results["second_foreground_in_window"])
+        self.assertFalse(results["background_after_foreground"])
+        self.assertEqual(results["warning_offset"], 3600)
+
+    def test_missed_and_edited_schedules_revalidate_on_delivery(self):
+        results = self.run_harness()
         self.assertTrue(results["missed_first_open"])
-        self.assertEqual(results["missed_target_after_failure"], 21.0)
+        self.assertEqual(results["missed_target"], 21.0)
         self.assertFalse(results["missed_second_open"])
+        self.assertTrue(results["missed_day_now_in_window"])
+        self.assertEqual(results["missed_day_pulls_to_today"], -0.5)
+        self.assertFalse(results["early_after_schedule_change"])
         self.assertTrue(results["open_after_schedule_change"])
+
+    def test_weekly_schedule_and_four_day_catch_up_do_not_block_each_other(self):
+        results = self.run_harness()
         self.assertFalse(results["weekly_open_after_23h"])
         self.assertTrue(results["weekly_open_after_25h"])
         self.assertEqual(results["weekly_target_kept"], 75.0)
+        self.assertFalse(results["weekly_no_daily_retry"])
+        self.assertTrue(results["weekly_late_in_window"])
+        self.assertEqual(results["weekly_after_use"], 167.5)
+        self.assertFalse(results["weekly_after_used_day"])
+        self.assertTrue(results["weekly_after_four_days"])
+        self.assertEqual(results["weekly_target_after_catch_up"], 71.5)
 
-    def test_one_launch_attempt_after_a_failed_scheduled_attempt(self):
+    def test_overdue_catch_up_waits_until_the_failed_window_closes(self):
         results = self.run_harness()
+        self.assertFalse(results["after_scheduled_failure_immediate"])
         self.assertTrue(results["after_scheduled_failure_first_open"])
         self.assertFalse(results["after_scheduled_failure_second_open"])
         self.assertEqual(results["after_scheduled_failure_target"], 21.5)
@@ -393,7 +941,11 @@ class SchedulerBehaviorTests(unittest.TestCase):
     def test_background_launch_never_starts_a_launch_refresh(self):
         results = self.run_harness()
         self.assertFalse(results["background_launch_starts_refresh"])
+        self.assertFalse(results["inactive_launch_starts_refresh"])
         self.assertTrue(results["foreground_after_background_starts_refresh"])
+        self.assertFalse(results["background_consumes_vpn_return"])
+        self.assertTrue(results["foreground_consumes_vpn_return"])
+        self.assertFalse(results["vpn_return_replayed"])
 
     def test_used_up_time_stays_used_up(self):
         results = self.run_harness()
@@ -412,6 +964,7 @@ class SchedulerBehaviorTests(unittest.TestCase):
         results = self.run_harness()
         self.assertTrue(results["interval_exhausted_stays"])
         self.assertEqual(results["interval_target"], 20.0)
+        self.assertEqual(results["interval_warning_offset"], 0)
         # The next time is six hours after each success, not six hours after the old target.
         self.assertEqual(results["interval_target_after_success"], 6.0)
         self.assertEqual(results["interval_target_after_second_success"], 6.0)
@@ -421,55 +974,55 @@ class LaunchRefreshPolicyBehaviorTests(unittest.TestCase):
     """Compile the shipped Swift policy instead of restating it in Python."""
 
     def test_launch_refresh_window(self):
-        policy = "    // LC_LAUNCH_REFRESH_POLICY_V2" + POLICY_NEW.split("    // LC_LAUNCH_REFRESH_POLICY_V2", 1)[1]
-        output = _compile_and_run(self, POLICY_HARNESS.replace("__POLICY__", policy)).split()
+        output = _compile_and_run(self, POLICY_HARNESS.replace("__POLICY__", patch.POLICY_NEW)).split()
         # A recorded success decides: due from four days on, whatever the bundled profile says.
         # Without one, a bundled profile expiring within three days makes it due.
         self.assertEqual(output[0], "0011010001")
         # Daily/weekly: a success within 6 h before counts (the time is skipped), a failure only
         # from the lead time (1 h) before; anything earlier that day keeps the next refresh.
         self.assertEqual(output[1], "0110101")
+        self.assertEqual(output[2], "011110")
 
     def test_alarm_change_is_documented(self):
-        self.assertIn("does not schedule AlarmKit deadline", ALARM_DISABLE_NEW)
+        self.assertIn("does not schedule AlarmKit deadline", patch.ALARM_DISABLE_NEW)
 
 
 class LaunchRefreshPolicyTests(unittest.TestCase):
+    def fixture(self, root: Path):
+        for path, edits in patch.PATCHES.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text("\n".join(old for old, _, count in edits for _ in range(count)), encoding="utf-8")
+
     def test_patch_repository_applies_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            app_dir = tmp_path / "LiveContainerSwiftUI/App"
-            app_dir.mkdir(parents=True)
-            app_delegate = app_dir / "AppDelegate.swift"
+            root = Path(tmp_dir)
+            self.fixture(root)
+            self.assertTrue(patch.patch_repository(root))
+            app = (root / patch.APP_PATH).read_text(encoding="utf-8")
+            view = (root / patch.VIEW_PATH).read_text(encoding="utf-8")
+            self.assertIn(patch.HANDLE_NEW, app)
+            self.assertIn(patch.RECOVER_NEW, app)
+            self.assertIn(patch.COPY_NEW, view)
+            self.assertIn(patch.CAPTION_NEW, view)
+            self.assertFalse(patch.patch_repository(root))
+            self.assertEqual(app, (root / patch.APP_PATH).read_text(encoding="utf-8"))
 
-            content = "\n".join([
-                "// Sample file",
-                POLICY_OLD,
-                "// other code",
-                RECOVER_OLD,
-                RETRY_CATCH_OLD,
-                RETRY_EXPIRE_OLD,
-                SCHEDULE_ADVANCE_OLD,
-                ALARM_DISABLE_OLD,
-            ]) + "\n"
-            app_delegate.write_text(content, encoding="utf-8")
-
-            # First apply should succeed
-            applied = patch_repository(tmp_path)
-            self.assertTrue(applied)
-
-            patched_content = app_delegate.read_text(encoding="utf-8")
-            self.assertIn(MARKER, patched_content)
-            self.assertIn(POLICY_NEW, patched_content)
-            self.assertIn(RECOVER_NEW, patched_content)
-            self.assertIn(RETRY_CATCH_NEW, patched_content)
-            self.assertIn(RETRY_EXPIRE_NEW, patched_content)
-            self.assertIn(SCHEDULE_ADVANCE_NEW, patched_content)
-            self.assertIn(ALARM_DISABLE_NEW, patched_content)
-
-            # Second apply should be idempotent and return False
-            applied_again = patch_repository(tmp_path)
-            self.assertFalse(applied_again)
+    def test_missing_or_duplicate_anchor_leaves_all_files_untouched(self):
+        for change in ("missing", "duplicate", "partial"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                self.fixture(root)
+                view = root / patch.VIEW_PATH
+                original = view.read_text(encoding="utf-8")
+                if change == "missing":
+                    view.write_text(original.replace(patch.COPY_OLD, ""), encoding="utf-8")
+                else:
+                    view.write_text(original + (patch.COPY_OLD if change == "duplicate" else patch.MARKER), encoding="utf-8")
+                before = {root / path: (root / path).read_bytes() for path in patch.PATCHES}
+                with self.assertRaises(ValueError):
+                    patch.patch_repository(root)
+                for path, content in before.items():
+                    self.assertEqual(content, path.read_bytes())
 
 
 if __name__ == "__main__":
