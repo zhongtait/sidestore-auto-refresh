@@ -6,11 +6,20 @@ private extension V3UnifiedTabs {
         !showSources && sharedModel.selectedTab == .sources ? .settings : sharedModel.selectedTab
     }
 
+    var showInlineIssue: Bool {
+        status.error != nil && !status.hasUncertainInstallCancellation &&
+            status.unresolvedOperationRecovery == nil && status.unresolvedDirectRecovery == nil &&
+            status.unresolvedRefreshRecoveryRunID == nil && !status.unresolvedRecoveryJournalUnreadable
+    }
+
     var dashboardTabs: some View {
         TabView(selection: Binding(get: { visibleTab }, set: { sharedModel.selectedTab = $0 })) {
-            V3HomeView(showSources: showSources)
+            V3HomeView(showSources: showSources) { scope in
+                appSearch.open(scope)
+                sharedModel.selectedTab = .apps
+            }
                 .tabItem { Label("Home", systemImage: "house.fill") }.tag(LCTabIdentifier.home)
-            LCAppListView()
+            LCAppListView().environmentObject(appSearch)
                 .tabItem { Label("Apps", systemImage: "square.stack.3d.up.fill") }.tag(LCTabIdentifier.apps)
             if showSources {
                 V3SourcesView(sourceOpenRequestLedger: $sourceOpenRequestLedger)
@@ -19,9 +28,31 @@ private extension V3UnifiedTabs {
             LCSettingsView(showSources: $showSources)
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(LCTabIdentifier.settings)
         }
+        .environmentObject(status.manualRefresh)
         .onChange(of: sharedModel.selectedTab != visibleTab) { needsFallback in
-            if needsFallback { sharedModel.selectedTab = visibleTab }
+            if needsFallback {
+                showSourcesHint = true
+                sharedModel.selectedTab = visibleTab
+            }
         }
+        .onChange(of: showSources) { if $0 { showSourcesHint = false } }
+        .onChange(of: sharedModel.selectedTab) { tab in
+            if tab != .settings && tab != .sources { showSourcesHint = false }
+        }
+        .onChange(of: refreshActivity.health) { _ in status.reload(manual: false) }
+        .onChange(of: refreshActivity.activeRun) { id in
+            if id.isEmpty { status.reload(manual: false) }
+        }
+    }
+}
+
+private struct LCHiddenSourcesHint: View {
+    @Environment(\.locale) private var locale
+    let dismiss: () -> Void
+
+    var body: some View {
+        LCProblemCard(title: V3AppLanguage.resolve(locale.identifier).hiddenSourcesHelp, dismiss: dismiss) {}
+            .padding(.horizontal, 12)
     }
 }
 
@@ -46,7 +77,7 @@ private struct LCExpiryHeadline: View {
     var body: some View {
         if let expiry {
             TimelineView(.everyMinute) { context in
-                let remaining = expiry.date.timeIntervalSince(context.date)
+                let remaining = expiry.date.timeIntervalSince(max(context.date, Date()))
                 let urgent = remaining <= 48 * 60 * 60
                 let tint: Color = remaining <= 0 ? .red : (urgent ? .orange : .accentColor)
                 HStack(spacing: 12) {
@@ -57,6 +88,7 @@ private struct LCExpiryHeadline: View {
                                 Text("Expired").foregroundColor(.red)
                             } else {
                                 Text(expiry.date, format: .relative(presentation: .numeric))
+                                    .foregroundColor(urgent ? .orange : .primary)
                             }
                         }
                         .font(.system(.largeTitle, design: .rounded).bold())
@@ -93,98 +125,34 @@ private struct LCExpiryHeadline: View {
     }
 }
 
-struct V3HomeServiceHeader: View {
-    @Environment(\.locale) private var dateLocale
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let isConnected: Bool
-    let isLoading: Bool
-    let updatedAt: Date?
-    var onReload: () -> Void = {}
-
-    private var statusPresentation: V3StatusPresentation {
-        V3StatusPresentation.connectionState(connected: isConnected, loading: isLoading)
-    }
-
-    var body: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 12) { controls }
-            } else {
-                HStack(spacing: 12) { controls }
-            }
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var status: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if isLoading {
-                ProgressView().controlSize(.small)
-            } else {
-                V3LocalizedLabel(statusPresentation.title, systemImage: statusPresentation.icon)
-                    .font(.subheadline.weight(.semibold)).foregroundColor(statusPresentation.tint)
-            }
-            if let updatedAt {
-                let language = V3AppLanguage.resolve(dateLocale.identifier)
-                Text(verbatim: V3Localization.format("Updated %@",
-                    V3Localization.date(updatedAt, date: .omitted, time: .standard, language: language),
-                    language: language))
-                    .font(.caption).foregroundColor(.secondary)
-                    .accessibilityLabel(V3Localization.format("Status last updated %@",
-                        V3Localization.date(updatedAt, date: .abbreviated, time: .shortened, language: language),
-                        language: language))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var controls: some View {
-        Group {
-            status
-            Button(action: onReload) {
-                Label {
-                    V3LocalizedText(isLoading ? "Reloading Status..." : "Reload Status")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                }
-                .frame(minHeight: 30)
-            }
-            .buttonStyle(.bordered)
-            .layoutPriority(1)
-            .disabled(isLoading)
-            .accessibilityHint("Reloads the latest SideStore connection and account status. This does not refresh installed apps.")
-        }
-    }
-}
-
 private struct V3HomeView: View {
     let showSources: Bool
+    let openApps: (LCAppScope) -> Void
     @Environment(\.locale) private var dateLocale
     @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var sharedModel: SharedModel
     @EnvironmentObject private var status: V3SideStoreStatusStore
+    @EnvironmentObject private var refresh: LCManualRefresh
+    var activity = LCRefreshActivity()
     @AppStorage("liveContainerAutoRefreshEnabled", store: V3SharedRefreshStore.defaults) private var enabled = false
     @AppStorage("liveContainerAutoRefreshFrequency", store: V3SharedRefreshStore.defaults) private var frequency = "interval"
-    @AppStorage("liveContainerAutoRefreshHealthState", store: V3SharedRefreshStore.defaults) private var refreshState = "UNKNOWN"
     @AppStorage("liveContainerAutoRefreshLastError", store: V3SharedRefreshStore.defaults) private var lastError = ""
     private let defaults = V3SharedRefreshStore.defaults
+    private var refreshState: String { activity.health }
+    private var refreshing: Bool { refresh.isBusy || activity.running }
 
     // LC_HOME_SETUP_AND_ACCOUNT_LINKS
 
     var body: some View {
         NavigationView {
             List {
-                if let diagnosis = status.startupDiagnosis {
+                if let diagnosis = status.startupDiagnosis, status.error == nil {
                     V3StartupDiagnosisCard(diagnosis: diagnosis)
                 }
                 Section {
                     overview
                     NavigationLink(isActive: $status.refreshPresented) {
-                        V3RefreshDetailView().environmentObject(status)
+                        V3RefreshDetailView().environmentObject(status).environment(\.v3StatusStore, status)
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 4) {
@@ -196,21 +164,24 @@ private struct V3HomeView: View {
                             .padding(.vertical, 4)
                         } icon: { Image(systemName: "clock.arrow.circlepath") }
                     }
-                    if !lastError.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Last Refresh Warning", systemImage: "exclamationmark.triangle.fill")
-                                .font(.subheadline.weight(.semibold)).foregroundColor(.red)
-                            V3LocalizedText(V3DiagnosticPresentation.label(lastError, context: .refresh))
-                                .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    if !refreshing && !refresh.isTerminal && !activity.uncertain && !status.refreshPrerequisite.blocksRefresh {
+                        if !lastError.isEmpty {
+                            Button { status.refreshPresented = true } label: {
+                                Label {
+                                    Text(verbatim: LCProblemCardText.summary(lastError, language: .resolve(dateLocale.identifier)))
+                                        .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                                } icon: { Image(systemName: "exclamationmark.triangle.fill") }
+                                .foregroundColor(.orange)
+                            }
+                        } else if refreshState == "REFRESH_DEADLINE_MISSED" {
+                            Label("Refresh Deadline Missed", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
                         }
-                        .padding(.vertical, 4)
-                    } else if refreshState == "REFRESH_DEADLINE_MISSED" {
-                        Label("Refresh Deadline Missed", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
                     }
                 }
                 Section {
-                    if let step = Self.completionInputs(status: status, defaults: defaults).outstanding().first {
+                    if !refreshing && !refresh.isTerminal && !activity.uncertain && !status.refreshPrerequisite.blocksRefresh,
+                       let step = Self.completionInputs(status: status, defaults: defaults).outstanding().first {
                         setupButton(step)
                     }
                     if typeSize.isAccessibilitySize {
@@ -220,9 +191,19 @@ private struct V3HomeView: View {
                     }
                 }
                 Section("LiveContainer + SideStore") {
-                    V3HomeServiceHeader(isConnected: status.connected, isLoading: status.loading,
-                                        updatedAt: status.updatedAt) { status.reload() }
+                    if status.isStale && !refreshing && !status.loading {
+                        Button { status.reload() } label: {
+                            Label("Reconnect to SideStore", systemImage: "arrow.clockwise")
+                        }
+                    }
                     DisclosureGroup {
+                        if let date = status.updatedAt {
+                            let language = V3AppLanguage.resolve(dateLocale.identifier)
+                            Text(verbatim: V3Localization.format("Status last updated %@",
+                                V3Localization.date(date, date: .abbreviated, time: .shortened, language: language),
+                                language: language))
+                                .font(.caption).foregroundColor(.secondary)
+                        }
                         accountLinks
                     } label: {
                         Label("Account and Signing", systemImage: "person.crop.circle")
@@ -231,13 +212,27 @@ private struct V3HomeView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Home")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { status.reload() } label: {
+                        if status.loading { ProgressView() }
+                        else { Image(systemName: "arrow.triangle.2.circlepath") }
+                    }
+                    .accessibilityLabel(Text(LocalizedStringKey(status.loading ? "Reloading Status..." : "Reload Status")))
+                    .accessibilityHint("Reloads the latest SideStore connection and account status. This does not refresh installed apps.")
+                    .disabled(status.loading || refreshing)
+                }
+            }
+            .refreshable {
+                if !refreshing { _ = await status.reloadAndWait() }
+            }
         }
         .navigationViewStyle(StackNavigationViewStyle())
     }
 
     private var overview: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Button { sharedModel.selectedTab = .apps } label: {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { openApps(.sideloaded) } label: {
                 LCExpiryHeadline(expiry: status.isStale ? nil : LCAppExpiry.earliest(in: status.installedApps),
                                  placeholder: expiryPlaceholder)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -273,6 +268,7 @@ private struct V3HomeView: View {
     private var expiryPlaceholder: String {
         if status.loading { return "Loading apps..." }
         if !status.connected { return "Not Connected" }
+        if status.isStale { return "Not available" }
         return status.installedApps.isEmpty ? "No sideloaded apps" : "Not available"
     }
 
@@ -317,17 +313,17 @@ private struct V3HomeView: View {
     }
 
     @ViewBuilder private var shortcuts: some View {
-        shortcut("Guests", count: sharedModel.apps.count, tab: .apps)
+        shortcut("Guests", count: sharedModel.apps.count) { openApps(.guests) }
         Divider()
-        shortcut("Sideloaded", count: status.connected ? status.installedAppCount : nil, tab: .apps)
+        shortcut("Sideloaded", count: status.isStale ? nil : status.installedAppCount) { openApps(.sideloaded) }
         if showSources {
             Divider()
-            shortcut("Sources", count: status.connected ? status.sources.count : nil, tab: .sources)
+            shortcut("Sources", count: status.isStale ? nil : status.sources.count) { sharedModel.selectedTab = .sources }
         }
     }
 
-    private func shortcut(_ title: String, count: Int?, tab: LCTabIdentifier) -> some View {
-        Button { sharedModel.selectedTab = tab } label: {
+    private func shortcut(_ title: String, count: Int?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(spacing: 3) {
                 if let count {
                     Text(verbatim: String(count)).font(.system(.title2, design: .rounded).bold())
