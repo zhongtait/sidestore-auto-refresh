@@ -36,6 +36,49 @@ extension V3AppLanguage {
              "הרענון אומת עבור היישומים שטופלו. דולגו \(count) יישומים פעילים.",
              "Обновление обработанных приложений подтверждено. Пропущено запущенных приложений: \(count).")
     }
+    func deadlineChecked(_ time: String) -> String {
+        copy("Checked: \(time)", "检查时间：\(time)", "檢查時間：\(time)", "נבדק: \(time)", "Проверено: \(time)")
+    }
+    var scheduleDiagnosticsTitle: String {
+        copy("Background scheduling", "后台调度诊断", "背景排程診斷", "תזמון ברקע", "Диагностика расписания")
+    }
+    var backgroundUnavailable: String {
+        copy("Background App Refresh is currently unavailable. Check Settings and Low Power Mode.",
+             "后台 App 刷新当前不可用。请检查系统设置中的「后台 App 刷新」和低电量模式。",
+             "背景 App 重新整理目前無法使用。請檢查系統設定中的「背景 App 重新整理」和低耗電模式。",
+             "רענון יישומים ברקע אינו זמין כרגע. יש לבדוק את ההגדרות ואת מצב חיסכון בסוללה.",
+             "Фоновое обновление сейчас недоступно. Проверьте настройки и режим энергосбережения.")
+    }
+    func refreshTimes(callback: Date?, attempt: Date?) -> String {
+        func time(_ date: Date?) -> String {
+            guard let date else { return copy("Not recorded", "无记录", "無紀錄", "לא תועד", "Нет данных") }
+            return V3Localization.date(date, date: .abbreviated, time: .standard, language: self)
+        }
+        let received = time(callback), started = time(attempt)
+        return copy("Last background callback: \(received)\nLast refresh started (including manual): \(started)",
+                    "最近后台回调：\(received)\n最近启动刷新（含手动）：\(started)",
+                    "最近背景回呼：\(received)\n最近啟動重新整理（含手動）：\(started)",
+                    "קריאת הרקע האחרונה: \(received)\nתחילת הרענון האחרון (כולל ידני): \(started)",
+                    "Последний фоновый вызов: \(received)\nПоследний запуск обновления (включая ручной): \(started)")
+    }
+    func missedWindowSummary(_ callback: String?) -> String? {
+        switch callback {
+        case "true":
+            return copy("A background task arrived on time, but no scheduled refresh started.",
+                        "计划时段内收到了后台任务，但未启动本次定时刷新。",
+                        "排程時段內收到了背景工作，但未啟動本次排程重新整理。",
+                        "התקבלה משימת רקע בזמן, אך הרענון המתוזמן לא התחיל.",
+                        "Фоновая задача поступила вовремя, но обновление по расписанию не началось.")
+        case "false":
+            return copy("No background task was recorded during the scheduled window.",
+                        "计划时段内未记录到后台任务回调。",
+                        "排程時段內未記錄到背景工作回呼。",
+                        "לא נרשמה משימת רקע בחלון הזמן המתוכנן.",
+                        "В запланированное время не зарегистрировано ни одной фоновой задачи.")
+        default:
+            return nil
+        }
+    }
     var hostRefreshScope: String {
         copy("Refreshing LiveContainer also refreshes other eligible sideloaded apps. Continue?",
              "刷新 LiveContainer 也会刷新其他符合条件的侧载应用。要继续吗？",

@@ -56,6 +56,46 @@ private struct LCHiddenSourcesHint: View {
     }
 }
 
+@MainActor
+struct LCScheduleDiagnostics: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var snapshot: LiveContainerAutoRefreshScheduler.ScheduleSnapshot?
+
+    var body: some View {
+        let language = V3AppLanguage.resolve(locale.identifier)
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                if let snapshot {
+                    if !snapshot.backgroundAvailable {
+                        Text(verbatim: language.backgroundUnavailable)
+                            .font(.footnote).foregroundColor(.orange)
+                    }
+                    Text(verbatim: language.refreshTimes(callback: snapshot.lastCallback, attempt: snapshot.lastAttempt))
+                        .font(.footnote)
+                    Text(verbatim: snapshot.details)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .environment(\.layoutDirection, .leftToRight)
+                } else {
+                    ProgressView()
+                }
+            }
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                let current = await LiveContainerAutoRefreshScheduler.scheduleSnapshot()
+                if !Task.isCancelled { snapshot = current }
+            }
+        } label: {
+            Label {
+                Text(verbatim: language.scheduleDiagnosticsTitle)
+            } icon: { Image(systemName: "clock.badge.checkmark") }
+        }
+    }
+}
+
 private struct LCAppExpiry {
     let name: String
     let date: Date

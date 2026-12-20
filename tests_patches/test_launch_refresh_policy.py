@@ -85,7 +85,7 @@ enum Scheduler {
     static let defaults = UserDefaults(suiteName: "lc.refresh.harness.\(ProcessInfo.processInfo.processIdentifier)")!
     static let enabledKey = "enabled", deadlineKey = "deadline", frequencyKey = "frequency"
     static let retryExhaustedKey = "exhausted", nextRetryKey = "retry", retryCountKey = "count"
-    static let satisfiedDeadlineKey = "satisfied", lastSuccessfulKey = "lastSuccess"
+    static let satisfiedDeadlineKey = "satisfied", warnedDeadlineKey = "warned", lastSuccessfulKey = "lastSuccess"
     static let lastAttemptKey = "lastAttempt", earliestEligibleKey = "eligible"
     static let dateKeys = [deadlineKey, nextRetryKey, satisfiedDeadlineKey, lastSuccessfulKey, lastAttemptKey,
         earliestEligibleKey, "liveContainerAutoRefreshLaunchHoldUntil", "liveContainerAutoRefreshUsedTarget"]
@@ -108,7 +108,8 @@ enum Scheduler {
         let manual = false, onOpen = true, now = Date()
 __CLAIM__
     }
-    static func observeMissedDeadline(now: Date) {}
+    static func observeMissedDeadline(now: Date, source: String) {}
+    static func checkUpcomingRequests() {} // Exercised with the OS queue in the pinned scheduler.
 
     // Scheduled times repeat every period (a day, or a week) from firstScheduledTime; an
     // every-six-hours schedule counts from the given date, as upstream does.
@@ -240,6 +241,31 @@ for _ in 0..<4 {
 }
 out["consecutive_daily"] = daily
 
+// Midnight, target 05:00. A background wake at 07:16, followed by an actual
+// foreground open, cannot make up today's missed occurrence.
+start(lastSuccessDaysAgo: 1, hoursToScheduledTime: 5)
+wait(hours: 4)
+out["due_at_0400"] = Scheduler.scheduledWorkIsDue()
+wait(hours: 119.0 / 60)
+out["due_at_0559"] = Scheduler.scheduledWorkIsDue()
+wait(hours: 1.0 / 60)
+out["due_at_0600"] = Scheduler.scheduledWorkIsDue()
+wait(hours: 76.0 / 60)
+UIApplication.shared.applicationState = .background
+out["background_at_0716"] = opensApp() || Scheduler.scheduledWorkIsDue()
+UIApplication.shared.applicationState = .active
+out["open_at_0716"] = opensApp()
+out["target_after_0716"] = d.object(forKey: Scheduler.deadlineKey) as? Date ==
+    Scheduler.firstScheduledTime.addingTimeInterval(86400)
+
+// 21:45 verified yesterday, 13:00 target, the very same process resumes at
+// 14:05. Unlike a cold launch there is no following didFinishLaunching/schedule.
+start(lastSuccessDaysAgo: (15.25 - 2) / 24, hoursToScheduledTime: 2)
+wait(hours: 3 + 5.0 / 60)
+Scheduler.recoverAfterLaunchOrResume()
+out["warm_open_attempts"] = Scheduler.launchAttempts
+out["warm_open_rearmed"] = Scheduler.warningDate == Scheduler.firstScheduledTime.addingTimeInterval(25 * hour)
+
 // The four-day exception applies to an actual open, not an OS wake. The
 // bundled profile is stale and must not move this threshold forward.
 start(lastSuccessDaysAgo: 95.5 / 24, hoursToScheduledTime: 20)
@@ -357,8 +383,10 @@ out["missed_day_pulls_to_today"] = hoursToTarget()
 // cannot bypass a new target that is still hours away.
 start(lastSuccessDaysAgo: 5, hoursToScheduledTime: 0.5)
 _ = opensApp()
+d.set(["bgprocessing": "old"], forKey: LiveContainerRefreshPolicy.windowEvidenceKey)
 Scheduler.firstScheduledTime = Date().addingTimeInterval(20 * hour)
 Scheduler.scheduleChanged()
+out["stale_trace_after_edit"] = d.object(forKey: LiveContainerRefreshPolicy.windowEvidenceKey) != nil
 out["early_after_schedule_change"] = Scheduler.scheduledWorkIsDue()
 d.set(Date().addingTimeInterval(8 * hour), forKey: Scheduler.nextRetryKey)
 Scheduler.firstScheduledTime = Date().addingTimeInterval(0.5 * hour)
@@ -436,8 +464,20 @@ enum V3SharedRefreshStore {
 
 extension UIApplication {
     enum State { case active, inactive, background }
+    enum RefreshStatus { case available, denied, restricted }
     static var state = State.background
+    static var access = RefreshStatus.available
     var applicationState: State { Self.state }
+    var backgroundRefreshStatus: RefreshStatus { Self.access }
+}
+
+extension BGTaskScheduler {
+    // Keep the submission log for assertions, but the OS only has the most
+    // recent unexecuted request per identifier.
+    @MainActor func pendingTaskRequests() async -> [BGTaskRequest] {
+        var seen = Set<String>()
+        return requests.reversed().filter { seen.insert($0.identifier).inserted }
+    }
 }
 
 final class ProcessingWindow: BGProcessingTask {
@@ -493,8 +533,11 @@ extension LiveContainerAutoRefreshScheduler {
     @discardableResult
     static func arm(_ stop: Bridge.Stop, minutes: Int = 30, frequency: String = "daily") -> Date {
         precondition(activeRun == nil && automaticRun == nil && Bridge.waiting == nil)
+        queueCheck?.cancel()
+        queueCheck = nil
         defaults.removePersistentDomain(forName: V3SharedRefreshStore.suite)
         UIApplication.state = .background
+        UIApplication.access = .available
         Bridge.stop = stop
         Bridge.calls = 0
         LiveContainerNetworkPreflight.checks = 0
@@ -516,9 +559,194 @@ extension LiveContainerAutoRefreshScheduler {
         return target
     }
 
+    static func exerciseRequests() {
+        for frequency in ["daily", "weekly"] {
+            let target = arm(.none, minutes: 120, frequency: frequency)
+            schedule()
+            let submitted = BGTaskScheduler.shared.requests
+            precondition(submitted.map(\.identifier) == ["processing", "watchdog"])
+            precondition(submitted.allSatisfy { $0.earliestBeginDate == target.addingTimeInterval(-leadTime) })
+
+            // A recent renewal may delay both requests, never past the close.
+            BGTaskScheduler.shared.requests = []
+            let eligible = target.addingTimeInterval(-900)
+            defaults.set(eligible, forKey: earliestEligibleKey)
+            schedule()
+            precondition(BGTaskScheduler.shared.requests.map(\.earliestBeginDate) == [eligible, eligible])
+            BGTaskScheduler.shared.requests = []
+            defaults.set(target.addingTimeInterval(leadTime), forKey: earliestEligibleKey)
+            schedule()
+            precondition(BGTaskScheduler.shared.requests.isEmpty)
+
+            // A missing processing registration cannot suppress a usable
+            // refresh grant, even when resubmitting after the target time.
+            let late = arm(.none, minutes: -30, frequency: frequency)
+            processingRegistered = false
+            let before = Date()
+            schedule()
+            let fallback = BGTaskScheduler.shared.requests
+            precondition(fallback.map(\.identifier) == ["watchdog"])
+            precondition(fallback[0].earliestBeginDate! >= before && fallback[0].earliestBeginDate! < windowEnd(late))
+        }
+
+        let interval = arm(.none, frequency: "interval")
+        schedule()
+        precondition(BGTaskScheduler.shared.requests.map(\.earliestBeginDate) ==
+                     [interval.addingTimeInterval(-leadTime), interval])
+    }
+
+    static func exerciseMissedWindow() async {
+        func missed() -> [String: String] {
+            let entries = defaults.array(forKey: historyKey) as! [[String: String]]
+            let misses = entries.filter { $0["result"] == "missed_window" }
+            precondition(misses.count == 1)
+            return misses[0]
+        }
+
+        // On a cold background launch, the initial scheduling pass runs BEFORE
+        // the handler. A late grant is not evidence of a grant in the window.
+        let target = arm(.none, minutes: -136)
+        recoverAfterLaunchOrResume()
+        schedule()
+        precondition(defaults.object(forKey: lastTaskKey) == nil)
+        let entry = missed()
+        precondition(entry["technical"]!.contains("checked_by=scheduler app_state=background"))
+        precondition(entry["missed_target"] == stamp(target) && entry["in_window_callback"] == "false")
+        let late = BGAppRefreshTask()
+        handle(late, source: "bgapprefresh")
+        await until { automaticRun == nil }
+        precondition(late.completions == [true] && LiveContainerNetworkPreflight.checks == 0)
+        precondition(missed()["post_check_callback"]?.contains("bgapprefresh") == true)
+        precondition(missed()["in_window_callback"] == "false" && runLedger().isEmpty)
+        precondition(defaults.object(forKey: deadlineKey) as? Date == nextDate(after: target))
+
+        // A foreground check alone must not invent a background delivery.
+        arm(.none, minutes: -136)
+        defaults.set(Date().addingTimeInterval(-86400), forKey: lastSuccessfulKey)
+        UIApplication.state = .active
+        recoverAfterLaunchOrResume()
+        schedule()
+        precondition(missed()["technical"]!.contains("checked_by=launch_or_resume app_state=active"))
+        precondition(defaults.object(forKey: lastTaskKey) == nil && automaticRun == nil)
+
+        // Successful submission is not delivery. The miss belongs to this
+        // occurrence, not to the requests subsequently submitted for tomorrow.
+        let upcoming = arm(.none, minutes: 120)
+        schedule()
+        observeMissedDeadline(now: windowEnd(upcoming))
+        let info = missed()["technical"]!
+        precondition(info.contains("bgprocessing=accepted bgapprefresh=accepted"))
+        precondition(info.contains("earliest=\(stamp(upcoming.addingTimeInterval(-leadTime)))"))
+        precondition(info.contains("window_end_exclusive=\(stamp(windowEnd(upcoming)))"))
+        precondition(info.contains("skip=no_in_window_callback_recorded"))
+
+        // An in-window callback can be blocked before preflight. A later
+        // callback or scheduling pass must not erase the first observation.
+        let blocked = arm(.none, frequency: "weekly")
+        defaults.set(true, forKey: manualOnlyAfterUncertaintyKey)
+        let early = BGProcessingTask()
+        handle(early, source: "bgprocessing")
+        await until { automaticRun == nil }
+        precondition(early.completions == [true] && LiveContainerNetworkPreflight.checks == 0)
+        precondition(BGTaskScheduler.shared.requests.isEmpty && runLedger().isEmpty)
+        let receipt = defaults.object(forKey: lastTaskKey) as! Date
+        defaults.set(windowEnd(blocked).addingTimeInterval(60), forKey: lastTaskKey)
+        observeMissedDeadline(now: windowEnd(blocked).addingTimeInterval(60), source: "bgapprefresh")
+        let reason = missed()["technical"]!
+        precondition(missed()["in_window_callback"] == "true")
+        precondition(reason.contains("in_window_bgprocessing=\(stamp(receipt))"))
+        precondition(reason.contains("in_window_bgapprefresh=not_recorded"))
+        precondition(reason.contains("skip=manual_refresh_required"))
+        let following = nextDate(after: blocked)
+        defaults.set(following, forKey: deadlineKey)
+        observeMissedDeadline(now: windowEnd(following))
+        let latest = (defaults.array(forKey: historyKey) as! [[String: String]])[0]
+        precondition(latest["in_window_callback"] == "false" && !latest["technical"]!.contains("manual_refresh_required"))
+    }
+
+    static func exerciseWarmResume() {
+        for frequency in ["daily", "weekly"] {
+            let target = arm(.none, minutes: -65, frequency: frequency)
+            let verified = target.addingTimeInterval(-15.25 * 3600)
+            defaults.set(verified, forKey: lastSuccessfulKey)
+            defaults.set(verified.addingTimeInterval(6 * 3600), forKey: earliestEligibleKey)
+            UIApplication.state = .active
+            recoverAfterLaunchOrResume()
+            let next = nextDate(after: target)
+            precondition(defaults.object(forKey: deadlineKey) as? Date == next)
+            precondition(defaults.string(forKey: lastResultKey) == "missed_window")
+            precondition(automaticRun == nil && LiveContainerNetworkPreflight.checks == 0)
+            precondition(defaults.object(forKey: lastAttemptKey) == nil)
+            let requests = BGTaskScheduler.shared.requests
+            precondition(requests.map(\.identifier) == ["processing", "watchdog"], "Resume advanced the target without queuing it")
+            precondition(requests.allSatisfy { $0.earliestBeginDate == next.addingTimeInterval(-leadTime) })
+        }
+    }
+
+    static func exercisePendingRequests() async {
+        let target = arm(.none, minutes: 150)
+        let yesterday = target.addingTimeInterval(-86400)
+        let delivery = yesterday.addingTimeInterval(-3500)
+        let attempt = yesterday.addingTimeInterval(-15.25 * 3600)
+        defaults.set(attempt, forKey: lastSuccessfulKey)
+        defaults.set(attempt, forKey: lastAttemptKey)
+        defaults.set(delivery, forKey: lastTaskKey)
+        UIApplication.state = .active
+        schedule()
+        let os = BGTaskScheduler.shared
+        let earliest = target.addingTimeInterval(-leadTime)
+        os.requests.removeLast() // Only processing is still in the system queue.
+        let status = await scheduleSnapshot()
+        precondition(status.lastCallback == delivery && status.lastAttempt == attempt)
+        precondition(status.details.contains("pending_bgprocessing=\(stamp(earliest))"))
+        precondition(status.details.contains("pending_bgapprefresh=not_pending"))
+        precondition(os.requests.count == 1 && defaults.object(forKey: historyKey) == nil)
+
+        recoverAfterLaunchOrResume()
+        await queueCheck?.value
+        precondition(os.requests.map(\.identifier) == ["processing", "watchdog"])
+        let evidence = windowEvidence(for: target)["queue_check"]!
+        precondition(evidence.contains("bgprocessing=pending bgapprefresh=resubmitted"))
+        // Neither a valid queue nor a read-only inspection replaces a request.
+        recoverAfterLaunchOrResume()
+        await queueCheck?.value
+        precondition(os.requests.count == 2)
+        os.requests[0].earliestBeginDate = windowEnd(target)
+        recoverAfterLaunchOrResume()
+        await queueCheck?.value
+        precondition(os.requests.map(\.identifier) == ["processing", "watchdog", "processing"])
+        precondition(os.requests.last?.earliestBeginDate == earliest)
+
+        // A readback racing a later submission, a pause or a permission change
+        // cannot restore old work, even if the calendar target has not changed.
+        os.requests = []
+        recoverAfterLaunchOrResume()
+        let stale = queueCheck!
+        schedule()
+        await stale.value
+        precondition(stale.isCancelled && os.requests.count == 2)
+        os.requests = []
+        recoverAfterLaunchOrResume()
+        defaults.set(true, forKey: manualOnlyAfterUncertaintyKey)
+        await queueCheck?.value
+        precondition(os.requests.isEmpty)
+        defaults.set(false, forKey: manualOnlyAfterUncertaintyKey)
+        UIApplication.access = .denied
+        recoverAfterLaunchOrResume()
+        await queueCheck?.value
+        let denied = await scheduleSnapshot()
+        precondition(!denied.backgroundAvailable && denied.details.contains("background_refresh=denied"))
+        precondition(os.requests.isEmpty)
+        precondition(automaticRun == nil && runLedger().isEmpty && LiveContainerNetworkPreflight.checks == 0)
+        observeMissedDeadline(now: windowEnd(target))
+        let missed = (defaults.array(forKey: historyKey) as! [[String: String]])[0]
+        precondition(missed["in_window_callback"] == "false")
+        precondition(missed["technical"]!.contains("bgprocessing=resubmitted bgapprefresh=pending"))
+    }
+
     static func exerciseGrants() async {
         // A delayed or early grant must not run even if the profile is old.
-        for minutes in [-100, 120] {
+        for minutes in [-136, 120] {
             arm(.none, minutes: minutes)
             let task = BGProcessingTask()
             handle(task, source: "bgprocessing")
@@ -528,9 +756,13 @@ extension LiveContainerAutoRefreshScheduler {
             precondition(next.timeIntervalSinceNow > leadTime)
             let requests = BGTaskScheduler.shared.requests
             precondition(requests.first?.earliestBeginDate == next.addingTimeInterval(-leadTime))
-            precondition(requests.last?.earliestBeginDate == next)
+            precondition(requests.last?.earliestBeginDate == next.addingTimeInterval(-leadTime))
             let history = defaults.array(forKey: historyKey) as? [[String: String]] ?? []
             precondition(history.filter { $0["result"] == "missed_window" }.count == (minutes < 0 ? 1 : 0))
+            if minutes < 0 {
+                precondition(history.first?["technical"]?.contains("checked_by=bgprocessing app_state=background") == true)
+                precondition(history.first?["in_window_callback"] == "false")
+            }
         }
 
         // Only the watchdog was delivered, 30 minutes late. It is still a usable
@@ -797,6 +1029,10 @@ extension LiveContainerAutoRefreshScheduler {
 @main struct DeliveryTests {
     @MainActor static func main() async {
         defer { V3SharedRefreshStore.defaults.removePersistentDomain(forName: V3SharedRefreshStore.suite) }
+        LiveContainerAutoRefreshScheduler.exerciseRequests()
+        await LiveContainerAutoRefreshScheduler.exerciseMissedWindow()
+        LiveContainerAutoRefreshScheduler.exerciseWarmResume()
+        await LiveContainerAutoRefreshScheduler.exercisePendingRequests()
         await LiveContainerAutoRefreshScheduler.exerciseGrants()
         await LiveContainerAutoRefreshScheduler.exerciseForegroundCatchUp()
         await LiveContainerAutoRefreshScheduler.exerciseExpiration()
@@ -916,8 +1152,23 @@ class SchedulerBehaviorTests(unittest.TestCase):
         self.assertFalse(results["missed_second_open"])
         self.assertTrue(results["missed_day_now_in_window"])
         self.assertEqual(results["missed_day_pulls_to_today"], -0.5)
+        self.assertFalse(results["stale_trace_after_edit"])
         self.assertFalse(results["early_after_schedule_change"])
         self.assertTrue(results["open_after_schedule_change"])
+
+    def test_daily_0500_does_not_run_at_0716(self):
+        results = self.run_harness()
+        self.assertTrue(results["due_at_0400"])
+        self.assertTrue(results["due_at_0559"])
+        self.assertFalse(results["due_at_0600"])
+        self.assertFalse(results["background_at_0716"])
+        self.assertFalse(results["open_at_0716"])
+        self.assertTrue(results["target_after_0716"])
+
+    def test_daily_1300_warm_resume_at_1405_arms_tomorrow_without_refresh(self):
+        results = self.run_harness()
+        self.assertEqual(results["warm_open_attempts"], 0)
+        self.assertTrue(results["warm_open_rearmed"])
 
     def test_weekly_schedule_and_four_day_catch_up_do_not_block_each_other(self):
         results = self.run_harness()

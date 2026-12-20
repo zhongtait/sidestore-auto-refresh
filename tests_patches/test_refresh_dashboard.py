@@ -295,6 +295,13 @@ enum V3SharedRefreshStore { static var isAvailable = true }
             let state = language.signingSummary(.compatible)
             precondition(!state.isEmpty && state != language.signingSummary(.refreshRequired))
             precondition(language.shortExpiry("12/25").contains("12/25"))
+            precondition(language.deadlineChecked("07:16").contains("07:16"))
+            let times = language.refreshTimes(callback: nil, attempt: past)
+            let formatted = V3Localization.date(past, date: .abbreviated, time: .standard, language: language)
+            let lines = times.split(separator: "\n")
+            precondition(lines.count == 2 && !lines[0].contains(formatted) && lines[1].contains(formatted))
+            precondition(language.missedWindowSummary(nil) == nil)
+            precondition(language.missedWindowSummary("true")! != language.missedWindowSummary("false")!)
             let raw = "The pairing file is invalid or unreadable."
             let title = LCProblemCardText.summary(raw + "\nError ID: SS-PAIR-D043", language: language)
             precondition(title == V3Localization.string(raw, language: language))

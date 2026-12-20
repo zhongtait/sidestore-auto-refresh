@@ -443,8 +443,9 @@ REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V1
                         V3LocalizedText(LiveContainerRefreshHistoryPresentation.resultKey(result))
                             .font(.headline)
                         if let date = defaults.object(forKey: "liveContainerAutoRefreshLastDate") as? Date {
-                            Text(verbatim: V3Localization.date(date, date: .abbreviated, time: .shortened,
-                                language: .resolve(dateLocale.identifier)))
+                            let language = V3AppLanguage.resolve(dateLocale.identifier)
+                            let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
+                            Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
                                 .font(.subheadline).foregroundColor(.secondary)
                         }
                     }
@@ -498,6 +499,9 @@ $notice
                 }
             }
             Section {
+                if enabled && !sharedStoreUnavailable && frequency != "interval" {
+                    LCScheduleDiagnostics().id("\(frequency):\(weekday):\(minutes)")
+                }
                 DisclosureGroup {
 $warnings
                 } label: {
@@ -518,7 +522,7 @@ def patch_refresh(view: str) -> str:
     old = region(view, '            Section("Status") {', "            historySection\n")
     strategy = region(old, "                let strategy =", '                V3LocalizedText("Refresh: ')
     notice = region(old, '                Text("Background execution', "                if !lastError.isEmpty")
-    copy = region(old, "                    // LC_LAUNCH_REFRESH_POLICY_V3: do not attach",
+    copy = region(old, "                    // LC_LAUNCH_REFRESH_POLICY_V4: do not attach",
                   "                }\n                if !uncertainMutation.isEmpty")
     gate = "                // V3_REFRESH_PREREQUISITE_POLICY_V1: manual refresh"
     toggle = region(old, '                Toggle("Scheduled refresh"', gate)
@@ -531,8 +535,15 @@ def patch_refresh(view: str) -> str:
         protection=indent(strategy.rstrip(), "            "), notice=indent(notice.rstrip(), "            "),
     )
     view = replace(view, old, new)
+    view = replace(view, '                    Text(V3Localization.date(date, date: .abbreviated, time: .shortened, language: .resolve(dateLocale.identifier)))',
+                   '''                    let language = V3AppLanguage.resolve(dateLocale.identifier)
+                    let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
+                    Text(verbatim: entry.values["result"] == "missed_window" ? language.deadlineChecked(time) : time)''')
     view = replace(view, '                    V3LocalizedText(detail).font(.caption2).foregroundColor(.secondary)',
-                   '''                    Text(verbatim: LCProblemCardText.summary(detail, language: .resolve(dateLocale.identifier)))
+                   '''                    let language = V3AppLanguage.resolve(dateLocale.identifier)
+                    let summary = language.missedWindowSummary(entry.values["in_window_callback"])
+                        ?? LCProblemCardText.summary(detail, language: language)
+                    Text(verbatim: summary)
                         .font(.caption2).foregroundColor(.secondary).lineLimit(2)''')
     return replace(view, '''                HStack(spacing: 4) {
                     V3LocalizedText(LiveContainerRefreshHistoryPresentation.sourceKey(entry.values["source"]))
