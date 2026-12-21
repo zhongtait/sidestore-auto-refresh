@@ -462,6 +462,11 @@ enum V3SharedRefreshStore {
     static let unavailableMessage = "Unavailable"
 }
 
+struct UIBackgroundTaskIdentifier: Equatable {
+    let value: Int
+    static let invalid = Self(value: 0)
+}
+
 extension UIApplication {
     enum State { case active, inactive, background }
     enum RefreshStatus { case available, denied, restricted }
@@ -469,6 +474,24 @@ extension UIApplication {
     static var access = RefreshStatus.available
     var applicationState: State { Self.state }
     var backgroundRefreshStatus: RefreshStatus { Self.access }
+
+    static var allowTime = false
+    static var requested = 0
+    static var assertion = UIBackgroundTaskIdentifier.invalid
+    static var expire: (@MainActor @Sendable () -> Void)?
+    func beginBackgroundTask(withName: String?, expirationHandler: (@MainActor @Sendable () -> Void)?) -> UIBackgroundTaskIdentifier {
+        Self.requested += 1
+        guard Self.allowTime else { return .invalid }
+        precondition(Self.assertion == .invalid && expirationHandler != nil)
+        Self.assertion = UIBackgroundTaskIdentifier(value: Self.requested)
+        Self.expire = expirationHandler
+        return Self.assertion
+    }
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+        precondition(identifier != .invalid && identifier == Self.assertion)
+        Self.assertion = .invalid
+        Self.expire = nil
+    }
 }
 
 extension BGTaskScheduler {
@@ -488,7 +511,62 @@ final class ProcessingWindow: BGProcessingTask {
     }
 }
 
+@MainActor final class RefreshHandler {
+    static let shared = RefreshHandler()
+    var v3RefreshDispatchedRunID: String?
+    var pendingDispatchDate: Date?
+    var refreshContinuation: CheckedContinuation<Void, Error>?
+    var refreshRunID: String?
+    var launchID: UUID? = UUID()
+    var client: Probe? = Probe()
+
+    final class Probe {
+        var requests = 0
+        var invalid = false
+        func v3Execute(_ data: Data, reply: @escaping (Data) -> Void) {
+            requests += 1
+            let request = try! PropertyListSerialization.propertyList(from: data, format: nil) as! [String: Any]
+            let result: [String: Any] = ["version": 1, "id": request["id"]!, "ok": true,
+                                         "result": ["ready": requests > 1]]
+            reply(invalid ? Data() : try! PropertyListSerialization.data(fromPropertyList: result, format: .binary, options: 0))
+        }
+    }
+
+    // A transient not-ready reply gets one short backoff. The second wait
+    // spans the entire deadline: a terminal reply must wake it, not poll.
+    struct V3ServiceReadinessBackoff {
+        var first = true
+        mutating func nextDelay(remaining: TimeInterval) -> TimeInterval? {
+            defer { first = false }
+            return first ? 0.01 : remaining
+        }
+    }
+    __AWAIT_READY__
+    __FINISH_COMMAND__
+
+    func exerciseReadiness() async {
+        try! await awaitServiceReady(launchID!)
+        precondition(client!.requests == 2)
+        client!.invalid = true
+        do {
+            try await awaitServiceReady(launchID!)
+            preconditionFailure("Invalid service reply accepted")
+        } catch let failure as CombinedFailure {
+            precondition(failure.code == .invalidResponse && client!.requests == 3)
+        } catch { preconditionFailure("Unexpected readiness error") }
+    }
+
+    func sent(_ id: String) {
+        v3RefreshDispatchedRunID = id
+        pendingDispatchDate = Date()
+    }
+    func received() {
+        finishRefreshContinuation(.success(()))
+    }
+}
+
 @MainActor enum LiveContainerRefreshBridge {
+__COMMAND_TIMING__
     enum Stop { case none, network, connecting, dispatched, delivered }
     static var stop = Stop.none
     static var waiting: CheckedContinuation<Void, Never>?
@@ -513,10 +591,12 @@ __CALLBACK_RECEIPT__
         let d = LiveContainerAutoRefreshScheduler.defaults
         try await pause(.connecting)
         d.set(runID.uuidString, forKey: LiveContainerAutoRefreshScheduler.uncertainMutationKey)
+        RefreshHandler.shared.sent(runID.uuidString)
         try await pause(.dispatched)
         try await FixtureResults.refreshAllApps(runID: runID)
         d.removeObject(forKey: LiveContainerAutoRefreshScheduler.uncertainMutationKey)
         if !FixtureResults.incomplete { commandCompleted(runID.uuidString, defaults: d) }
+        RefreshHandler.shared.received()
         try await pause(.delivered)
     }
 }
@@ -533,6 +613,9 @@ extension LiveContainerAutoRefreshScheduler {
     @discardableResult
     static func arm(_ stop: Bridge.Stop, minutes: Int = 30, frequency: String = "daily") -> Date {
         precondition(activeRun == nil && automaticRun == nil && Bridge.waiting == nil)
+        precondition(UIApplication.assertion == .invalid && UIApplication.expire == nil)
+        UIApplication.allowTime = false
+        UNUserNotificationCenter.current().requests = []
         queueCheck?.cancel()
         queueCheck = nil
         defaults.removePersistentDomain(forName: V3SharedRefreshStore.suite)
@@ -711,11 +794,26 @@ extension LiveContainerAutoRefreshScheduler {
         recoverAfterLaunchOrResume()
         await queueCheck?.value
         precondition(os.requests.count == 2)
+        // Both requests were in the system queue at 19:45:46. Leaving the
+        // foreground at 19:45:48 must not replace either one.
+        UIApplication.state = .background
+        schedule(onSceneExit: true)
+        precondition(os.requests.count == 2)
+        UIApplication.state = .active
         os.requests[0].earliestBeginDate = windowEnd(target)
         recoverAfterLaunchOrResume()
         await queueCheck?.value
         precondition(os.requests.map(\.identifier) == ["processing", "watchdog", "processing"])
         precondition(os.requests.last?.earliestBeginDate == earliest)
+        // A matching time with a stale charging requirement is not the same request.
+        (os.requests.last as! BGProcessingTaskRequest).requiresExternalPower = true
+        recoverAfterLaunchOrResume()
+        await queueCheck?.value
+        precondition(os.requests.count == 4 && !(os.requests.last as! BGProcessingTaskRequest).requiresExternalPower)
+        UIApplication.state = .background
+        schedule(onSceneExit: true)
+        precondition(os.requests.count == 4)
+        UIApplication.state = .active
 
         // A readback racing a later submission, a pause or a permission change
         // cannot restore old work, even if the calendar target has not changed.
@@ -742,16 +840,37 @@ extension LiveContainerAutoRefreshScheduler {
         let missed = (defaults.array(forKey: historyKey) as! [[String: String]])[0]
         precondition(missed["in_window_callback"] == "false")
         precondition(missed["technical"]!.contains("bgprocessing=resubmitted bgapprefresh=pending"))
+
+        // Never reuse a foreground observation if eligibility moved, or
+        // when the system refused the repair of a missing request.
+        for rejected in [false, true] {
+            let future = arm(.none, minutes: 150, frequency: "weekly")
+            defaults.set(Date().addingTimeInterval(-86400), forKey: lastSuccessfulKey)
+            UIApplication.state = .active
+            schedule()
+            if rejected { os.requests.removeLast(); os.reject = true }
+            recoverAfterLaunchOrResume()
+            await queueCheck?.value
+            os.reject = false
+            if !rejected { defaults.set(future, forKey: earliestEligibleKey) }
+            UIApplication.state = .background
+            schedule(onSceneExit: true)
+            let expected = rejected ? future.addingTimeInterval(-leadTime) : future
+            let pending = await os.pendingTaskRequests()
+            precondition(pending.count == 2 && pending.allSatisfy { $0.earliestBeginDate == expected })
+        }
     }
 
     static func exerciseGrants() async {
         // A delayed or early grant must not run even if the profile is old.
-        for minutes in [-136, 120] {
+        for minutes in [-136, -119, 120] {
             arm(.none, minutes: minutes)
+            let protectionCount = UIApplication.requested
             let task = BGProcessingTask()
             handle(task, source: "bgprocessing")
             await until { automaticRun == nil }
             precondition(task.completions == [true] && LiveContainerNetworkPreflight.checks == 0)
+            precondition(UIApplication.requested == protectionCount)
             let next = defaults.object(forKey: deadlineKey) as! Date
             precondition(next.timeIntervalSinceNow > leadTime)
             let requests = BGTaskScheduler.shared.requests
@@ -774,6 +893,10 @@ extension LiveContainerAutoRefreshScheduler {
         precondition(fallback.completions == [true] && Bridge.calls == 1)
         precondition(defaults.string(forKey: lastResultKey) == "verified")
         precondition(defaults.object(forKey: warnedDeadlineKey) == nil)
+        let notices = UNUserNotificationCenter.current().requests
+        let start = notices.first { $0.identifier.hasSuffix(".started") }!.content
+        precondition(start.sound == nil && start.interruptionLevel == .passive)
+        precondition(notices.first { $0.identifier.hasSuffix(".verified") }?.content.sound != nil)
 
         // A foreground launch and either BG grant may arrive in any order.
         for foregroundFirst in [true, false] {
@@ -877,6 +1000,9 @@ extension LiveContainerAutoRefreshScheduler {
                 precondition(defaults.string(forKey: lastErrorKey)?.contains(code) == true)
                 let history = defaults.array(forKey: historyKey) as! [[String: String]]
                 precondition(history.first?["technical"]?.contains("elapsed_s=") == true)
+                if boundary == .dispatched {
+                    precondition(history[0]["technical"]!.contains("result_time=unavailable"))
+                }
                 precondition(defaults.object(forKey: nextRetryKey) == nil)
                 precondition(defaults.object(forKey: deadlineKey) as? Date == nextDate(after: target))
                 precondition((defaults.string(forKey: uncertainMutationKey) == runID) == (boundary == .dispatched))
@@ -937,6 +1063,80 @@ extension LiveContainerAutoRefreshScheduler {
         precondition(automaticRun == nil && defaults.object(forKey: nextRetryKey) == nil)
         let eligible = defaults.object(forKey: earliestEligibleKey) as! Date
         precondition((21590...21600).contains(eligible.timeIntervalSinceNow))
+    }
+
+    static func exerciseResultTime() async {
+        for overlap in [false, true] {
+            let target = arm(.dispatched)
+            UIApplication.allowTime = true
+            let primary = BGProcessingTask()
+            handle(primary, source: "bgprocessing")
+            await until { Bridge.waiting != nil }
+            let work = automaticRun!.work!, id = activeRun!, expireTime = UIApplication.expire!
+            let start = UNUserNotificationCenter.current().requests.first { $0.identifier.hasSuffix(".started") }!.content
+            precondition(start.interruptionLevel == .passive && start.sound == nil)
+            primary.expirationHandler!()
+            await until { !primary.completions.isEmpty }
+            precondition(primary.completions == [false] && activeRun == id && !work.isCancelled)
+            precondition(defaults.string(forKey: uncertainMutationKey) == id.uuidString)
+            precondition(defaults.string(forKey: lastResultKey) == nil)
+            let backup = BGAppRefreshTask()
+            if overlap {
+                handle(backup, source: "bgapprefresh")
+                expireTime()
+                precondition(UIApplication.assertion == .invalid && activeRun == id && !work.isCancelled)
+            }
+            Bridge.resume()
+            await work.value
+            expireTime() // A queued expiration after release cannot finalize twice.
+            precondition(UIApplication.assertion == .invalid && Bridge.calls == 1 && activeRun == nil)
+            precondition(primary.completions == [false] && backup.completions == (overlap ? [true] : []))
+            precondition(defaults.string(forKey: lastResultKey) == "verified")
+            precondition(defaults.object(forKey: deadlineKey) as? Date == nextDate(after: target))
+        }
+
+        // Either expiry order must stop the same command once, keep the
+        // uncertainty fence, and never start a fresh installation.
+        for uiFirst in [false, true] {
+            arm(.dispatched)
+            UIApplication.allowTime = true
+            let grant = BGAppRefreshTask()
+            handle(grant, source: "bgapprefresh")
+            await until { Bridge.waiting != nil }
+            let id = activeRun!, work = automaticRun!.work!, expireTime = UIApplication.expire!
+            if uiFirst { expireTime(); precondition(!work.isCancelled) }
+            grant.expirationHandler!()
+            await until { !grant.completions.isEmpty }
+            if !uiFirst { expireTime() }
+            precondition(UIApplication.assertion == .invalid && work.isCancelled && activeRun == nil)
+            Bridge.resume()
+            await work.value
+            let history = defaults.array(forKey: historyKey) as! [[String: String]]
+            let info = history[0]["technical"]!
+            precondition(info.contains("SS-CMD-C04") && info.contains("result_time=expired"))
+            precondition(info.contains("last_grant_end=bgapprefresh") && !info.contains("pending_command_since=none"))
+            precondition(history.count == 1 && grant.completions == [false] && Bridge.calls == 1)
+            precondition(defaults.string(forKey: uncertainMutationKey) == id.uuidString)
+            precondition(defaults.object(forKey: nextRetryKey) == nil && BGTaskScheduler.shared.requests.isEmpty)
+        }
+
+        // Extra time cannot authorize a new dispatch, a different run or
+        // waiting for an already delivered result.
+        for phase in [Bridge.Stop.connecting, .dispatched, .delivered] {
+            arm(phase)
+            UIApplication.allowTime = true
+            let grant = BGProcessingTask()
+            handle(grant, source: "bgprocessing")
+            await until { Bridge.waiting != nil }
+            let work = automaticRun!.work!
+            if phase == .dispatched { RefreshHandler.shared.sent(UUID().uuidString) }
+            grant.expirationHandler!()
+            await until { !grant.completions.isEmpty }
+            precondition(UIApplication.assertion == .invalid && activeRun == nil)
+            precondition(grant.completions == [phase == .delivered])
+            Bridge.resume()
+            await work.value
+        }
     }
 
     static func exerciseVerificationRace() async {
@@ -1011,6 +1211,7 @@ extension LiveContainerAutoRefreshScheduler {
 
     static func exercisePreflight() async {
         let target = arm(.none)
+        let before = UIApplication.requested
         LiveContainerNetworkPreflight.error = NSError(domain: "LiveContainerRefresh.Network", code: 2)
         let task = BGProcessingTask()
         handle(task, source: "bgprocessing")
@@ -1023,12 +1224,16 @@ extension LiveContainerAutoRefreshScheduler {
         UIApplication.state = .active
         let ok = await execute(source: "manual")
         precondition(ok && Bridge.calls == 1)
+        precondition(UIApplication.requested == before)
+        let start = UNUserNotificationCenter.current().requests.first { $0.identifier.hasSuffix(".started") }!.content
+        precondition(start.sound != nil && start.interruptionLevel == .active)
     }
 }
 
 @main struct DeliveryTests {
     @MainActor static func main() async {
         defer { V3SharedRefreshStore.defaults.removePersistentDomain(forName: V3SharedRefreshStore.suite) }
+        await RefreshHandler.shared.exerciseReadiness()
         LiveContainerAutoRefreshScheduler.exerciseRequests()
         await LiveContainerAutoRefreshScheduler.exerciseMissedWindow()
         LiveContainerAutoRefreshScheduler.exerciseWarmResume()
@@ -1036,6 +1241,7 @@ extension LiveContainerAutoRefreshScheduler {
         await LiveContainerAutoRefreshScheduler.exerciseGrants()
         await LiveContainerAutoRefreshScheduler.exerciseForegroundCatchUp()
         await LiveContainerAutoRefreshScheduler.exerciseExpiration()
+        await LiveContainerAutoRefreshScheduler.exerciseResultTime()
         await LiveContainerAutoRefreshScheduler.exerciseVerificationRace()
         await LiveContainerAutoRefreshScheduler.exerciseRelaunch()
         await LiveContainerAutoRefreshScheduler.exercisePreflight()
@@ -1076,16 +1282,29 @@ class PinnedSchedulerTests(unittest.TestCase):
             _, path, start, end, imports = SOURCES[role + ".swift"]
             text = sources[path]
             chunks.extend([imports, text[text.index(start):declaration_end(text, text.index(end))]])
-        begin = support.index("public enum V3RefreshNotificationLocalization {")
-        chunks.extend([support[begin:declaration_end(support, begin)], original("LiveContainerSwiftUI/Utilities/V3Localization.swift")])
+        def support_declaration(marker):
+            begin = support.index(marker)
+            return support[begin:declaration_end(support, begin)]
+
+        chunks.extend([support_declaration("public enum V3RefreshNotificationLocalization {"),
+                       support_declaration("enum V3ServiceReadinessProbeState: Equatable {"),
+                       support_declaration("extension V3ServiceReadinessFailure {"),
+                       original("LiveContainerSwiftUI/Utilities/V3Localization.swift")])
         stubs = (REPO_ROOT / "tests/fixtures/livecontainer_scheduler_stubs.swift").read_text(encoding="utf-8")
         stubs = stubs[stubs.index("@MainActor enum LiveContainerNetworkPreflight {"):]
         stubs = stubs.replace("enum LiveContainerRefreshBridge {", "enum FixtureResults {")
+        stubs = stubs.replace("class UNMutableNotificationContent {", """class UNMutableNotificationContent {
+    enum Level { case active, passive }
+    var interruptionLevel = Level.active""")
         stubs = stubs.replace("        checks += 1", """        let d = LiveContainerAutoRefreshScheduler.defaults
         precondition(allowForegroundActivation == (d.string(forKey: LiveContainerAutoRefreshScheduler.activeManualOriginRunKey) == runID))
         checks += 1
         try await LiveContainerRefreshBridge.pause(.network)""")
-        chunks.extend([stubs, BACKGROUND_HARNESS.replace("__CALLBACK_RECEIPT__", patch.CALLBACK_RECEIPT)])
+        harness = (BACKGROUND_HARNESS.replace("__CALLBACK_RECEIPT__", patch.CALLBACK_RECEIPT)
+                   .replace("__COMMAND_TIMING__", support_declaration("@MainActor public static func pendingCommandStart("))
+                   .replace("__AWAIT_READY__", support_declaration("private func awaitServiceReady("))
+                   .replace("__FINISH_COMMAND__", support_declaration("private func finishRefreshContinuation(")))
+        chunks.extend([stubs, harness])
         output = _compile_and_run(self, "\n".join(chunks), async_main=True)
         self.assertIn("BACKGROUND_DELIVERY_PASS", output)
 

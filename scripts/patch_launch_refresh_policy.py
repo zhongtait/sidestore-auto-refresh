@@ -259,13 +259,27 @@ REQUEST_POLICY = r'''    private static var automaticPauseReason: String? {
         let calendar = usesCalendarSchedule
         guard !calendar || earliest < windowEnd(deadline) else { return "not_eligible_before_close" }
 
+        func matchesPending(_ request: BGTaskRequest) -> Bool {
+            guard let existing = pending?.first(where: { $0.identifier == request.identifier }),
+                  let actual = existing.earliestBeginDate, let expected = request.earliestBeginDate,
+                  abs(actual.timeIntervalSince(expected)) < 1 else { return false }
+            if let processing = request as? BGProcessingTaskRequest {
+                guard let queued = existing as? BGProcessingTaskRequest else { return false }
+                return queued.requiresNetworkConnectivity == processing.requiresNetworkConnectivity &&
+                    queued.requiresExternalPower == processing.requiresExternalPower
+            }
+            return existing is BGAppRefreshTaskRequest
+        }
+
+        var queued = 0
         func submit(_ request: BGTaskRequest, source: String) -> String {
-            if let existing = pending?.first(where: { $0.identifier == request.identifier })?.earliestBeginDate,
-               let expected = request.earliestBeginDate, abs(existing.timeIntervalSince(expected)) < 1 {
+            if matchesPending(request) {
+                queued += 1
                 return "pending"
             }
             do {
                 try BGTaskScheduler.shared.submit(request)
+                queued += 1
                 let begin = request.earliestBeginDate ?? earliest
                 print("[LIVE_CONTAINER_REFRESH] SCHEDULE_PASS source=\(source) target_deadline=\(deadline.timeIntervalSince1970) earliest_begin=\(begin.timeIntervalSince1970)")
                 return pending == nil ? "accepted" : "resubmitted"
@@ -291,6 +305,7 @@ REQUEST_POLICY = r'''    private static var automaticPauseReason: String? {
             watchdog.earliestBeginDate = calendar ? earliest : deadline
             refresh = submit(watchdog, source: "bgapprefresh")
         }
+        if pending != nil, queued == 2 { checkedPair = (deadline, earliest) }
         return "bgprocessing=\(processing) bgapprefresh=\(refresh)"
     }
 
@@ -306,7 +321,9 @@ REQUEST_POLICY = r'''    private static var automaticPauseReason: String? {
     // Inspect the system queue on a warm foreground return. Never wait for it
     // inside a BG grant or replace a task that may already be launching.
     private static var queueCheck: Task<Void, Never>?
+    private static var checkedPair: (target: Date, earliest: Date)?
     private static func checkUpcomingRequests() {
+        checkedPair = nil
         guard let target = defaults.object(forKey: deadlineKey) as? Date,
               Date() < target.addingTimeInterval(-leadTime), identifiers != nil,
               automaticPauseReason == nil else { return }
@@ -350,14 +367,29 @@ REQUEST_POLICY = r'''    private static var automaticPauseReason: String? {
                                 details: details)
     }'''
 
+SCENE_EXIT_OLD = """        NotificationCenter.default.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in LiveContainerAutoRefreshScheduler.schedule() }"""
+
+SCHEDULE_ENTRY = """    static func schedule(onSceneExit: Bool = false) {
+        queueCheck?.cancel()
+        // Submitting an existing identifier replaces it. Reuse a foreground
+        // queue check only on this scene exit, never as durable queue evidence.
+        let checked = onSceneExit ? checkedPair : nil
+        checkedPair = nil"""
+
 REQUESTS_NEW = r'''        let background = processingRegistered || (usesCalendarSchedule && watchdogRegistered)
         defaults.set(background ? "native_without_alarmkit" : "foreground_recovery_only", forKey: strategyKey)
         let earliest = earliestRequest(now: now, deadline: deadline)
-        let submission = submitRequests(now: now, deadline: deadline, earliest: earliest)
-        if usesCalendarSchedule {
-            var evidence = windowEvidence(for: deadline)
-            evidence["submission"] = "at=\(stamp(now)) earliest=\(stamp(earliest)) \(backgroundConditions) \(submission)"
-            defaults.set(evidence, forKey: LiveContainerRefreshPolicy.windowEvidenceKey)
+        let keepPair = usesCalendarSchedule && checked?.target == deadline && checked?.earliest == earliest &&
+            now < deadline.addingTimeInterval(-leadTime) && automaticPauseReason == nil &&
+            UIApplication.shared.backgroundRefreshStatus == .available
+        if !keepPair {
+            let submission = submitRequests(now: now, deadline: deadline, earliest: earliest)
+            if usesCalendarSchedule {
+                var evidence = windowEvidence(for: deadline)
+                evidence["submission"] = "at=\(stamp(now)) earliest=\(stamp(earliest)) \(backgroundConditions) \(submission)"
+                defaults.set(evidence, forKey: LiveContainerRefreshPolicy.windowEvidenceKey)
+            }
         }'''
 
 MISSED_OLD = r'''    private static func observeMissedDeadline(now: Date) {
@@ -602,8 +634,29 @@ HANDLE_NEW = r'''    // BGProcessing can end when the phone wakes. Keep an overl
         var delivery: (source: String, date: Date)?
         var windows: [BGTask] = []
         var work: Task<Void, Never>?
+        var resultTime = UIBackgroundTaskIdentifier.invalid
+        var resultTimeExpired = false
+        var lastGrantEnd: (source: String, date: Date)?
+
+        func endResultTime() {
+            guard resultTime != .invalid else { return }
+            let identifier = resultTime
+            resultTime = .invalid
+            UIApplication.shared.endBackgroundTask(identifier)
+        }
     }
     private static var automaticRun: AutomaticRun?
+
+    // Request protection before entering the service, never from an expiration
+    // handler. UIKit can decline it or expire it before either BGTask ends.
+    private static func protectResult(_ run: AutomaticRun) {
+        run.resultTime = UIApplication.shared.beginBackgroundTask(withName: "LiveContainer.refreshResult") { [weak run] in
+            guard let run, run.resultTime != .invalid else { return }
+            run.resultTimeExpired = true
+            defer { run.endResultTime() }
+            _ = finishIfOutOfTime(run)
+        }
+    }
 
     private static func handle(_ task: BGTask?, source: String) {
         if let task, !requireSharedStore() { task.setTaskCompleted(success: false); return }
@@ -636,6 +689,7 @@ HANDLE_NEW = r'''    // BGProcessing can end when the phone wakes. Keep an overl
             let success = await execute(source: source, task: run)
             guard automaticRun === run else { return }
             automaticRun = nil
+            defer { run.endResultTime() }
             // execute has committed the terminal evidence and scheduled the next
             // request. iOS can suspend us immediately after setTaskCompleted.
             for window in run.windows {
@@ -651,29 +705,40 @@ HANDLE_NEW = r'''    // BGProcessing can end when the phone wakes. Keep an overl
               let index = run.windows.firstIndex(where: { $0 === task }) else { return }
         run.windows.remove(at: index)
         task.expirationHandler = nil
-        var verified = false
-        defer { task.setTaskCompleted(success: verified) }
-        guard run.windows.isEmpty else { return }
-        if let id = run.runID, activeRun == id, UIApplication.shared.applicationState == .active {
-            return // The foreground can finish without a background grant.
+        if run.windows.isEmpty {
+            run.lastGrantEnd = (task is BGProcessingTask ? "bgprocessing" : "bgapprefresh", Date())
         }
-        guard run.gate.claim() else { return }
+        task.setTaskCompleted(success: finishIfOutOfTime(run))
+    }
+
+    private static func finishIfOutOfTime(_ run: AutomaticRun) -> Bool {
+        guard automaticRun === run, run.windows.isEmpty else { return false }
+        let dispatched = run.runID.flatMap { LiveContainerRefreshBridge.pendingCommandStart($0) }
+        if let id = run.runID, activeRun == id {
+            if UIApplication.shared.applicationState == .active { return false }
+            // Return the expired BGTask immediately. Only a live command for
+            // this admission can finish under the independent UIKit assertion.
+            if run.resultTime != .invalid, !run.resultTimeExpired, dispatched != nil,
+               defaults.string(forKey: activeRunKey) == id.uuidString,
+               defaults.string(forKey: expectedRunKey) == id.uuidString,
+               defaults.string(forKey: uncertainMutationKey) == id.uuidString,
+               !defaults.bool(forKey: hostHandoffKey) { return false }
+        }
+        guard run.gate.claim() else { return false }
         automaticRun = nil
+        defer { run.endResultTime() }
         run.work?.cancel()
         guard let uuid = run.runID, activeRun == uuid else {
             if run.runID == nil { noteDelivery(run, skip: "expired_before_admission") }
             if activeRun == nil { schedule() }
-            return
+            return false
         }
         let id = uuid.uuidString
         guard let record = runLedger()[id], let source = record["source"] as? String,
               defaults.string(forKey: activeRunKey) == id,
-              defaults.string(forKey: expectedRunKey) == id else { return }
+              defaults.string(forKey: expectedRunKey) == id else { return false }
         defer { schedule() }
-        if let result = settleDeliveredResult(uuid, source: source) {
-            verified = result
-            return
-        }
+        if let result = settleDeliveredResult(uuid, source: source) { return result }
 
         let now = Date()
         let count = defaults.integer(forKey: retryCountKey) + 1
@@ -692,10 +757,16 @@ HANDLE_NEW = r'''    // BGProcessing can end when the phone wakes. Keep an overl
         let detail = "iOS ended the background execution window; refresh was not verified." + "\n" + failure.diagnosticLabel
         let started = record["started_at"] as? TimeInterval ?? now.timeIntervalSince1970
         let elapsed = String(format: "%.1f", max(0, now.timeIntervalSince1970 - started))
+        let grant = run.lastGrantEnd.map { "\($0.source) at=\(stamp($0.date))" } ?? "not_recorded"
+        let protection = run.resultTimeExpired ? "expired" :
+            (run.resultTime != .invalid ? "unused" : (passed ? "unavailable" : "not_requested"))
         let technical = failure.technicalDetails + "\nnetwork_preflight_passed=\(passed) elapsed_s=\(elapsed)" +
-            " uncertain=\(uncertain == id) retry_scheduled=\(defaults.object(forKey: nextRetryKey) != nil)"
+            " uncertain=\(uncertain == id) retry_scheduled=\(defaults.object(forKey: nextRetryKey) != nil)" +
+            "\nstarted_at=\(stamp(Date(timeIntervalSince1970: started))) last_grant_end=\(grant)" +
+            " pending_command_since=\(dispatched.map(stamp) ?? "none") result_time=\(protection)"
         _ = markFailed(runID: id, source: source, health: "REFRESH_INTERRUPTED",
                        failure: failure, message: detail, result: "expired", technical: technical)
+        return false
     }
 
     // A callback may have delivered its evidence while the bridge is still
@@ -771,7 +842,56 @@ CALLBACK_RECEIPT = """        // LC_LAUNCH_REFRESH_POLICY_V4: only the accepted,
             defaults.set(runID, forKey: "liveContainerAutoRefreshReceivedRunID")
         }"""
 
-SUPPORT_EDITS = ((CALLBACK_OLD, CALLBACK_RECEIPT + "\n" + CALLBACK_OLD, 1),)
+# Keep the readiness backoff for a not-ready service. An actual reply can
+# otherwise sit on the main actor for 200-1000 ms before the caller sees it.
+READINESS_REPLY_OLD = """                        case .notReady: break
+                        case .failed(let failure): terminalFailure = failure
+                        case .ready: ready = true
+                        }"""
+
+READINESS_REPLY_NEW = """                        case .notReady: return
+                        case .failed(let failure): terminalFailure = failure
+                        case .ready: ready = true
+                        }
+                        nextProbe?.cancel()"""
+
+READINESS_WAIT_OLD = """            guard let delay = backoff.nextDelay(remaining: until.timeIntervalSinceNow) else { continue }
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))"""
+
+READINESS_WAIT_NEW = """            guard let delay = backoff.nextDelay(remaining: until.timeIntervalSinceNow) else { continue }
+            // A terminal XPC reply wakes this wait; only a not-ready reply
+            // needs the full backoff. The loop checks cancellation and launch ID.
+            let pause = Task<Void, Never> {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            nextProbe = pause
+            await withTaskCancellationHandler(operation: { await pause.value }, onCancel: { pause.cancel() })
+            nextProbe = nil"""
+
+COMMAND_TIMING = """    // The durable uncertainty fence can outlive both the command and its
+    // process. Only this owner's live XPC continuation can still return a result.
+    @MainActor public static func pendingCommandStart(_ runID: UUID) -> Date? {
+        let owner = RefreshHandler.shared
+        guard owner.v3RefreshDispatchedRunID == runID.uuidString else { return nil }
+        return owner.pendingDispatchDate
+    }
+"""
+
+SUPPORT_EDITS = (
+    (CALLBACK_OLD, CALLBACK_RECEIPT + "\n" + CALLBACK_OLD, 1),
+    ("        var backoff = V3ServiceReadinessBackoff()",
+     "        var backoff = V3ServiceReadinessBackoff()\n        var nextProbe: Task<Void, Never>?", 1),
+    (READINESS_REPLY_OLD, READINESS_REPLY_NEW, 1),
+    (READINESS_WAIT_OLD, READINESS_WAIT_NEW, 1),
+    ("public enum LiveContainerRefreshBridge {", "public enum LiveContainerRefreshBridge {\n" + COMMAND_TIMING, 1),
+    ("    var v3RefreshDispatchedRunID: String?",
+     "    var v3RefreshDispatchedRunID: String?\n    fileprivate var pendingDispatchDate: Date?", 1),
+    ("                    v3RefreshDispatchedRunID = run\n",
+     "                    v3RefreshDispatchedRunID = run\n                    pendingDispatchDate = Date()\n", 1),
+    ("        let pending = refreshContinuation; refreshContinuation = nil; refreshRunID = nil",
+     """        pendingDispatchDate = nil
+        let pending = refreshContinuation; refreshContinuation = nil; refreshRunID = nil""", 1),
+)
 
 HISTORY_OLD = """    static func record(source: String, result: String, detail: String = "") {
         let now = Date()
@@ -796,9 +916,20 @@ APP_EDITS = (
     (RECOVER_OLD, RECOVER_NEW, 1),
     (COMPACT_OLD, "\n\n".join((DEADLINE_POLICY, RETRY_PLAN, REQUEST_POLICY, COMPACT_NEW)), 1),
     (SCHEDULE_CHANGED_OLD, SCHEDULE_CHANGED_NEW, 1),
-    ("    static func schedule() {", "    static func schedule() {\n        queueCheck?.cancel()", 1),
+    (SCENE_EXIT_OLD, SCENE_EXIT_OLD.replace("schedule()", "schedule(onSceneExit: true)"), 1),
+    ("    static func schedule() {", SCHEDULE_ENTRY, 1),
     (SCHEDULE_ADVANCE_OLD, SCHEDULE_ADVANCE_NEW, 1),
     (SUCCESS_OLD, SUCCESS_NEW, 1),
+    ("""            content.sound = .default
+            var identity: [String: String] = ["kind": kind]""",
+     """            // A background start should not light the lock screen while
+            // BGProcessing depends on the device remaining idle.
+            if kind == "started", origin == "bgprocessing" || origin == "bgapprefresh" {
+                content.interruptionLevel = .passive
+            } else {
+                content.sound = .default
+            }
+            var identity: [String: String] = ["kind": kind]""", 1),
     (MISSED_OLD, MISSED_NEW, 1),
     ('''        if source == "bgprocessing" || source == "bgapprefresh" { defaults.set(now, forKey: lastTaskKey) }
         observeMissedDeadline(now: now)''', "        observeMissedDeadline(now: now, source: source)", 1),
@@ -818,6 +949,9 @@ APP_EDITS = (
     (EXECUTE_START_OLD, EXECUTE_START_NEW, 1),
     (ADMISSION_OLD, ADMISSION_NEW, 1),
     (RUN_OWNER_OLD, RUN_OWNER_NEW, 1),
+    ("            try await performRefreshWithVPNRecovery(runID: runID, source: source,",
+     """            if let task, !task.windows.isEmpty { protectResult(task) }
+            try await performRefreshWithVPNRecovery(runID: runID, source: source,""", 1),
     (RETRY_CATCH_OLD, RETRY_CATCH_NEW, 1),
     ("            finish(false)\n            return", "            return false", 1),
     ("guard gate.claim() else { return }", "guard gate.claim() else { return false }", 3),
