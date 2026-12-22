@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+OWNER = ROOT.parent / "LiveContainer"
+PIN = "5d2498d4dfffa14c031ca1481ab9f3417bfccc3f"
 SPEC = importlib.util.spec_from_file_location(
     "anisette_autosync_patch", ROOT / "scripts/patch_anisette_autosync.py"
 )
@@ -49,7 +53,22 @@ struct V3AnisetteView: View {
     @State private var serverRequestOwners = V3AsyncRequestOwnerState()
     var body: some View {
         List {
-            EmptyView()
+            Section("Servers") {
+                ForEach(servers) { server in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(server.name).font(.headline)
+                            Spacer()
+                            if server.active {
+                                Text("Active").font(.caption.weight(.bold)).foregroundColor(.green)
+                            }
+                        }
+                        if !server.active && !server.hidden {
+                            Button("Use This Server") {}
+                        }
+                    }
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Anisette Servers")
@@ -61,12 +80,22 @@ struct V3AnisetteView: View {
     }
     private func reload() async {
         do {
+            let reply = try await V3ServiceBridge.shared.request(operation: "anisetteList")
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            servers = (reply["servers"] as? [[String: Any]] ?? []).compactMap(V3AnisetteServerRow.init)
         } catch {
             guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
             message = V3FailureGuidance.message(error)
         }
     }
-    private func remote(_ operation: String) async {}
+    private func remote(_ operation: String) async {
+        do {
+            let reply = try await V3ServiceBridge.shared.request(operation: operation)
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            servers = (reply["servers"] as? [[String: Any]] ?? []).compactMap(V3AnisetteServerRow.init)
+            message = ""
+        } catch {}
+    }
 }
 """
 
@@ -95,9 +124,37 @@ class AnisetteAutoSyncPatchTests(unittest.TestCase):
             self.assertIn("V3AnisetteServersDidAutoSync", content)
             self.assertIn('onChange(of: store.bools["useOnDeviceAnisette"])', content)
             self.assertIn('onChange(of: store.bools["isAnisetteOfflineMode"])', content)
+            self.assertIn("let selected = !server.hidden && !server.address.isEmpty && selectedServerURL == server.address", content)
+            self.assertIn("if selected {", content)
+            self.assertIn("if server.active && !server.hidden && !selected {", content)
+            self.assertNotIn("if !server.active && !server.hidden {", content)
+            remote = content[content.index("private func remote(_ operation: String) async {"): ]
+            self.assertLess(remote.index('request(operation: "settingsGet")'), remote.index('selectedServerURL ='))
+            self.assertIn(patch.ANISETTE_LIST_RELOAD_NEW, content)
 
             self.assertFalse(patch.patch_repository(root))
             self.assertEqual(content, shell_file.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless((OWNER / ".git").exists(), "Pinned LiveContainer checkout unavailable")
+    def test_patch_applies_to_pinned_shell_and_parses(self):
+        original = subprocess.check_output([
+            "git", "-C", str(OWNER), "show",
+            f"{PIN}:LiveContainerSwiftUI/Views/V3UnifiedShell.swift",
+        ], text=True)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            shell_dir = root / "LiveContainerSwiftUI/Views"
+            shell_dir.mkdir(parents=True)
+            shell_file = shell_dir / "V3UnifiedShell.swift"
+            shell_file.write_text(original, encoding="utf-8")
+
+            self.assertTrue(patch.patch_repository(root))
+            content = shell_file.read_text(encoding="utf-8")
+            self.assertIn("selectedServerURL = (settingsReply[\"strings\"] as? [String: String])?[\"menuAnisetteURL\"]", content)
+            self.assertIn("if server.active && !server.hidden && !selected {", content)
+            self.assertFalse(patch.patch_repository(root))
+            if shutil.which("swiftc"):
+                subprocess.run(["swiftc", "-frontend", "-parse", str(shell_file)], check=True, timeout=60)
 
     def test_fails_closed_on_missing_anchor(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

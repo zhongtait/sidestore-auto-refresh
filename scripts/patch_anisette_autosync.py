@@ -17,6 +17,9 @@ This patch makes:
 3. V3AnisetteView auto-sync on load (or when turning off Offline Mode /
    On-Device Anisette after initial load) whenever the local server list is
    empty, and reload immediately on `V3AnisetteServersDidAutoSync`.
+4. Render only `menuAnisetteURL` as selected and offer a switch action for
+   other available servers; upstream's `active` list is availability, not
+   the selected endpoint. Re-read settings after sync/reset.
 """
 from __future__ import annotations
 
@@ -131,6 +134,7 @@ ANISETTE_STATE_OLD = """    @State private var remoteBusy = false
     @State private var serverRequestOwners = V3AsyncRequestOwnerState()"""
 
 ANISETTE_STATE_NEW = """    @State private var remoteBusy = false
+    @State private var selectedServerURL: String?
     @State private var didAutoSync = false
     @State private var didInitialLoad = false
     @State private var serverRequestOwners = V3AsyncRequestOwnerState()"""
@@ -187,6 +191,57 @@ ANISETTE_RELOAD_END_NEW = """        } catch {
     }
     private func remote(_ operation: String) async {"""
 
+ANISETTE_ROW_OLD = """                ForEach(servers) { server in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(server.name).font(.headline)
+                            Spacer()
+                            if server.active {
+                                Text("Active").font(.caption.weight(.bold)).foregroundColor(.green)
+                            }
+                        }"""
+
+ANISETTE_ROW_NEW = """                ForEach(servers) { server in
+                    // LC_ANISETTE_SELECTED_SERVER_V1: `active` means available;
+                    // Read the saved selection separately from optimistic editor values.
+                    let selected = !server.hidden && !server.address.isEmpty && selectedServerURL == server.address
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(server.name).font(.headline)
+                            Spacer()
+                            if selected {
+                                Text("Active").font(.caption.weight(.bold)).foregroundColor(.green)
+                            }
+                        }"""
+
+ANISETTE_SELECTION_ACTION_OLD = "                        if !server.active && !server.hidden {"
+ANISETTE_SELECTION_ACTION_NEW = "                        if server.active && !server.hidden && !selected {"
+
+ANISETTE_LIST_RELOAD_OLD = '''            let reply = try await V3ServiceBridge.shared.request(operation: "anisetteList")
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            servers = (reply["servers"] as? [[String: Any]] ?? []).compactMap(V3AnisetteServerRow.init)'''
+
+ANISETTE_LIST_RELOAD_NEW = '''            let reply = try await V3ServiceBridge.shared.request(operation: "anisetteList")
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            let settingsReply = try await V3ServiceBridge.shared.request(operation: "settingsGet")
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            servers = (reply["servers"] as? [[String: Any]] ?? []).compactMap(V3AnisetteServerRow.init)
+            selectedServerURL = (settingsReply["strings"] as? [String: String])?["menuAnisetteURL"]'''
+
+ANISETTE_REMOTE_RELOAD_OLD = """            let reply = try await V3ServiceBridge.shared.request(operation: operation)
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            servers = (reply["servers"] as? [[String: Any]] ?? []).compactMap(V3AnisetteServerRow.init)
+            message = """
+
+ANISETTE_REMOTE_RELOAD_NEW = """            let reply = try await V3ServiceBridge.shared.request(operation: operation)
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            // Sync/reset can change menuAnisetteURL when the old selection is unavailable.
+            let settingsReply = try await V3ServiceBridge.shared.request(operation: "settingsGet")
+            guard serverRequestOwners.owns(owner, bindingID: "anisette-servers") else { return }
+            servers = (reply["servers"] as? [[String: Any]] ?? []).compactMap(V3AnisetteServerRow.init)
+            selectedServerURL = (settingsReply["strings"] as? [String: String])?["menuAnisetteURL"]
+            message = """
+
 
 def replace_once(text: str, old: str, new: str, label: str) -> str:
     count = text.count(old)
@@ -207,6 +262,12 @@ def patch_repository(target_dir: Path) -> bool:
             "autoSyncAnisetteIfEmpty()",
             "await autoSyncIfNeeded()",
             "V3AnisetteServersDidAutoSync",
+            "LC_ANISETTE_SELECTED_SERVER_V1",
+            "if server.active && !server.hidden && !selected {",
+            "Sync/reset can change menuAnisetteURL",
+            ANISETTE_ROW_NEW,
+            ANISETTE_LIST_RELOAD_NEW,
+            ANISETTE_REMOTE_RELOAD_NEW,
         )
         if any(token not in text for token in required):
             raise ValueError("Previous Anisette auto-sync patch is partial")
@@ -220,6 +281,10 @@ def patch_repository(target_dir: Path) -> bool:
         (ANISETTE_STATE_OLD, ANISETTE_STATE_NEW, "V3AnisetteView state fields"),
         (ANISETTE_TASK_OLD, ANISETTE_TASK_NEW, "V3AnisetteView task lifecycle"),
         (ANISETTE_RELOAD_END_OLD, ANISETTE_RELOAD_END_NEW, "V3AnisetteView remote helper"),
+        (ANISETTE_ROW_OLD, ANISETTE_ROW_NEW, "V3AnisetteView selected server state"),
+        (ANISETTE_SELECTION_ACTION_OLD, ANISETTE_SELECTION_ACTION_NEW, "V3AnisetteView server selection action"),
+        (ANISETTE_LIST_RELOAD_OLD, ANISETTE_LIST_RELOAD_NEW, "V3AnisetteView saved selection reload"),
+        (ANISETTE_REMOTE_RELOAD_OLD, ANISETTE_REMOTE_RELOAD_NEW, "V3AnisetteView selection reconciliation after sync/reset"),
     ):
         text = replace_once(text, old, new, label)
 
