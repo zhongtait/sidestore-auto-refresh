@@ -20,6 +20,10 @@ This patch makes:
 4. Render only `menuAnisetteURL` as selected and offer a switch action for
    other available servers; upstream's `active` list is availability, not
    the selected endpoint. Re-read settings after sync/reset.
+5. Initialize the diagnostic login provider sequence when enabling it, show
+   the actual selected providers, and explain/disable an invalid submission
+   instead of silently returning. Fresh installs may only offer Remote Mac
+   and On-Device until On-Device Anisette is turned off in settings.
 """
 from __future__ import annotations
 
@@ -243,6 +247,274 @@ ANISETTE_REMOTE_RELOAD_NEW = """            let reply = try await V3ServiceBridg
             message = """
 
 
+LOGIN_SELECTION_HELPER_OLD = "struct V3PromptSection: View {"
+
+LOGIN_SELECTION_HELPER_NEW = r'''// LC_ANISETTE_LOGIN_PROVIDER_SELECTION_V1: initialize from current service choices
+// whenever diagnostics is enabled. An empty editor must not silently eat Submit.
+enum LCAnisetteLoginProviderSelection {
+    static func reconciled(_ order: [String], offered: V3DiagnosticProviderPlan?,
+                           initializeWhenEmpty: Bool = false) -> [String] {
+        guard let offered else { return [] }
+        let available = offered.providers.map(\.rawValue)
+        var seen = Set<String>()
+        let retained = order.filter { available.contains($0) && seen.insert($0).inserted }
+        return initializeWhenEmpty && retained.isEmpty ? available : retained
+    }
+}
+
+struct V3PromptSection: View {'''
+
+LOGIN_STATE_OLD = "    @State private var advancedDiagnosticsExpanded = false"
+LOGIN_STATE_NEW = LOGIN_STATE_OLD + "\n    @State private var lcProviderSelectionError = false"
+
+LOGIN_SELECTION_OLD = """    private var selectedDiagnosticProviders: V3DiagnosticProviderPlan? {
+        offeredDiagnosticProviders?.selecting(diagnosticProviderOrder)
+    }"""
+
+LOGIN_SELECTION_NEW = LOGIN_SELECTION_OLD + """
+    private var lcDiagnosticSubmitBlocked: Bool {
+        diagnosticSequenceEnabled && selectedDiagnosticProviders == nil
+    }
+    private func lcReconcileDiagnosticProviders(initializeWhenEmpty: Bool = false) {
+        diagnosticProviderOrder = LCAnisetteLoginProviderSelection.reconciled(
+            diagnosticProviderOrder, offered: offeredDiagnosticProviders,
+            initializeWhenEmpty: initializeWhenEmpty)
+        lcProviderSelectionError = false
+    }
+    private func lcProviderCopy(_ english: String, _ simplified: String, _ traditional: String) -> String {
+        switch V3AppLanguage.resolve(displayLocale.identifier) {
+        case .simplifiedChinese: return simplified
+        case .traditionalChinese: return traditional
+        default: return english
+        }
+    }
+    private func lcProviderTitle(_ provider: V3DiagnosticProvider) -> String {
+        switch provider {
+        case .remoteMac: return "Remote Mac"
+        case .onDevice: return lcProviderCopy("On-Device", "设备端", "裝置端")
+        case .remoteServer:
+            return lcProviderCopy("Configured Remote Server", "已配置的远程服务器", "已設定的遠端伺服器")
+        }
+    }
+    private var lcProviderSelectionFailure: String {
+        lcProviderCopy("No valid sign-in provider is selected. Turn Try providers in order off and on, then select a provider before submitting.",
+                       "尚未选择有效的登录提供程序。请关闭再打开「按顺序尝试提供程序」，选择后再提交。",
+                       "尚未選擇有效的登入提供者。請關閉再開啟「依序嘗試提供者」，選擇後再提交。")
+    }"""
+
+LOGIN_SUMMARY_OLD = """    private var providerSelectionSummary: String? {
+        if diagnosticSequenceEnabled {
+            return "Diagnostic provider sequence is enabled."
+        }
+        if usesRemoteMacAnisetteForSubmit {
+            return "Remote Mac is selected automatically for normal sign-in."
+        }
+        return nil
+    }"""
+
+LOGIN_SUMMARY_NEW = """    private var providerSelectionSummary: String? {
+        if diagnosticSequenceEnabled {
+            guard let plan = selectedDiagnosticProviders else { return lcProviderSelectionFailure }
+            return lcProviderCopy("Sign-in sequence: ", "登录尝试顺序：", "登入嘗試順序：") +
+                plan.providers.map { lcProviderTitle($0) }.joined(separator: " → ")
+        }
+        if usesRemoteMacAnisetteForSubmit {
+            return lcProviderCopy("Normal sign-in uses Remote Mac. To use the server selected in Settings, choose Configured Remote Server under Advanced diagnostics.",
+                                  "常规登录使用 Remote Mac。要使用设置中选择的服务器，请在「高级诊断」中选择「已配置的远程服务器」。",
+                                  "一般登入使用 Remote Mac。若要使用設定中選擇的伺服器，請在「進階診斷」中選擇「已設定的遠端伺服器」。")
+        }
+        return nil
+    }"""
+
+LOGIN_SUMMARY_VIEW_OLD = """            if let summary = providerSelectionSummary {
+                V3LocalizedText(summary)"""
+LOGIN_SUMMARY_VIEW_NEW = """            if let summary = providerSelectionSummary {
+                Text(verbatim: summary)"""
+
+LOGIN_CHOOSER_OLD = r'''                    if diagnosticSequenceEnabled {
+                        Text("Submit tries each selected provider at most once. It stops on success or an account error and pauses for verification. If cleanup is delayed, no next provider starts.")
+                            .font(.caption).foregroundColor(.secondary)
+                        if let notice = ownedODASourceNotice {
+                            V3LocalizedText(notice)
+                                .font(.caption).foregroundColor(.secondary)
+                                .accessibilityIdentifier("signin.diagnostic.on-device-source")
+                        }
+                        ForEach(Array(diagnosticProviderOrder.enumerated()), id: \.element) { index, raw in
+                            HStack {
+                                Text("\(index + 1). \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw)")
+                                Spacer()
+                                Button {
+                                    guard index > 0 else { return }
+                                    diagnosticProviderOrder.swapAt(index, index - 1)
+                                } label: { Image(systemName: "arrow.up") }
+                                    .accessibilityLabel("Move \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw) earlier")
+                                    .buttonStyle(.borderless)
+                                    .disabled(index == 0 || isSubmitting || isSubmissionBlocked)
+                                Button {
+                                    guard index + 1 < diagnosticProviderOrder.count else { return }
+                                    diagnosticProviderOrder.swapAt(index, index + 1)
+                                } label: { Image(systemName: "arrow.down") }
+                                    .accessibilityLabel("Move \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw) later")
+                                    .buttonStyle(.borderless)
+                                    .disabled(index + 1 == diagnosticProviderOrder.count || isSubmitting || isSubmissionBlocked)
+                                Button {
+                                    guard diagnosticProviderOrder.count > 1 else { return }
+                                    diagnosticProviderOrder.removeAll { $0 == raw }
+                                } label: { Image(systemName: "minus.circle") }
+                                    .accessibilityLabel("Remove \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw) from sequence")
+                                    .buttonStyle(.borderless)
+                                    .disabled(diagnosticProviderOrder.count == 1 || isSubmitting || isSubmissionBlocked)
+                            }
+                        }
+                        ForEach((offeredDiagnosticProviders?.providers ?? []).filter {
+                            !diagnosticProviderOrder.contains($0.rawValue)
+                        }, id: \.rawValue) { provider in
+                            Button("Add \(provider.title)", systemImage: "plus.circle") {
+                                guard !diagnosticProviderOrder.contains(provider.rawValue) else { return }
+                                diagnosticProviderOrder.append(provider.rawValue)
+                            }
+                            .disabled(isSubmitting || isSubmissionBlocked)
+                        }
+                    }'''
+
+LOGIN_CHOOSER_NEW = """                    if diagnosticSequenceEnabled {
+                        lcDiagnosticProviderChooser
+                    }"""
+
+LOGIN_CHOOSER_HELPER_OLD = "    private func copyDiagnostic(_ value: String) {"
+LOGIN_CHOOSER_HELPER_NEW = r'''    // One container avoids separate lazy List rows for controls moving between
+    // selected and available. The summary also stays visible when collapsed.
+    private var lcDiagnosticProviderChooser: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: lcProviderCopy(
+                "Submit tries each selected provider at most once, in the order shown. It stops on success or an account error and pauses for verification.",
+                "提交后将按显示顺序尝试，每个提供程序最多一次。成功或遇到账号错误时停止，需要验证时暂停。",
+                "提交後將依顯示順序嘗試，每個提供者最多一次。成功或遇到帳號錯誤時停止，需要驗證時暫停。"))
+                .font(.caption).foregroundColor(.secondary)
+            if let notice = ownedODASourceNotice {
+                V3LocalizedText(notice)
+                    .font(.caption).foregroundColor(.secondary)
+                    .accessibilityIdentifier("signin.diagnostic.on-device-source")
+            }
+            ForEach(Array(diagnosticProviderOrder.enumerated()), id: \.element) { index, raw in
+                if let provider = V3DiagnosticProvider(rawValue: raw) {
+                    HStack {
+                        Text(verbatim: "\(index + 1). \(lcProviderTitle(provider))")
+                        Spacer()
+                        Button {
+                            guard index > 0 else { return }
+                            diagnosticProviderOrder.swapAt(index, index - 1)
+                        } label: { Image(systemName: "arrow.up") }
+                        .accessibilityLabel(Text(verbatim: lcProviderCopy("Move earlier", "提前", "提前")))
+                        .buttonStyle(.borderless)
+                        .disabled(index == 0 || isSubmitting || isSubmissionBlocked)
+                        Button {
+                            guard index + 1 < diagnosticProviderOrder.count else { return }
+                            diagnosticProviderOrder.swapAt(index, index + 1)
+                        } label: { Image(systemName: "arrow.down") }
+                        .accessibilityLabel(Text(verbatim: lcProviderCopy("Move later", "延后", "延後")))
+                        .buttonStyle(.borderless)
+                        .disabled(index + 1 == diagnosticProviderOrder.count || isSubmitting || isSubmissionBlocked)
+                        Button {
+                            guard diagnosticProviderOrder.count > 1 else { return }
+                            diagnosticProviderOrder.removeAll { $0 == raw }
+                        } label: { Image(systemName: "minus.circle") }
+                        .accessibilityLabel(Text(verbatim: lcProviderCopy("Remove from sequence", "从序列移除", "從序列移除")))
+                        .buttonStyle(.borderless)
+                        .disabled(diagnosticProviderOrder.count == 1 || isSubmitting || isSubmissionBlocked)
+                    }
+                    .id("signin.provider.selected.\(raw)")
+                }
+            }
+            ForEach((offeredDiagnosticProviders?.providers ?? []).filter {
+                !diagnosticProviderOrder.contains($0.rawValue)
+            }, id: \.rawValue) { provider in
+                Button {
+                    guard !diagnosticProviderOrder.contains(provider.rawValue) else { return }
+                    diagnosticProviderOrder.append(provider.rawValue)
+                    lcProviderSelectionError = false
+                } label: {
+                    Label {
+                        Text(verbatim: lcProviderCopy("Add ", "添加", "加入") + lcProviderTitle(provider))
+                    } icon: { Image(systemName: "plus.circle") }
+                }
+                .id("signin.provider.available.\(provider.rawValue)")
+                .disabled(isSubmitting || isSubmissionBlocked)
+            }
+            if offeredDiagnosticProviders?.providers.contains(.remoteServer) != true {
+                Text(verbatim: lcProviderCopy(
+                    "Configured Remote Server is not offered for this sign-in. To use it, go back, turn off On-Device Anisette in Settings → Anisette Servers, then reopen Sign In.",
+                    "本次登录未提供「已配置的远程服务器」。若要使用，请返回「设置 → Anisette 服务器」，关闭「设备端 Anisette」，再重新打开登录。",
+                    "本次登入未提供「已設定的遠端伺服器」。若要使用，請返回「設定 → Anisette 伺服器」，關閉「裝置端 Anisette」，再重新開啟登入。"))
+                    .font(.caption).foregroundColor(.orange)
+                    .accessibilityIdentifier("signin.diagnostic.remote-server-unavailable")
+            }
+        }
+    }
+    private func copyDiagnostic(_ value: String) {'''
+
+LOGIN_BUTTON_OLD = """            if fieldDefs.count > 0 && options.isEmpty {
+                Button("Submit") { submit(choice: "") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isSubmitting || isSubmissionBlocked)
+            }"""
+LOGIN_BUTTON_NEW = """            if lcDiagnosticSubmitBlocked || lcProviderSelectionError {
+                Text(verbatim: lcProviderSelectionFailure)
+                    .font(.footnote).foregroundColor(.orange)
+                    .accessibilityIdentifier("signin.diagnostic.selection-error")
+            }
+            if fieldDefs.count > 0 && options.isEmpty {
+                Button("Submit") { submit(choice: "") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isSubmitting || isSubmissionBlocked || lcDiagnosticSubmitBlocked)
+            }"""
+
+LOGIN_OBSERVERS_OLD = "        .task(id: copiedDiagnostic) {"
+LOGIN_OBSERVERS_NEW = """        .onChange(of: diagnosticSequenceEnabled) { enabled in
+            if enabled { lcReconcileDiagnosticProviders(initializeWhenEmpty: true) }
+            else { lcProviderSelectionError = false }
+        }
+        .onChange(of: offeredDiagnosticProviders?.encoded ?? "") { _ in
+            lcReconcileDiagnosticProviders()
+        }
+        .task(id: copiedDiagnostic) {"""
+
+LOGIN_LOAD_OLD = r'''        diagnosticProviderOrder = offeredDiagnosticProviders?.providers.map(\.rawValue) ?? []
+        loadedPromptID = prompt["id"] as? String'''
+LOGIN_LOAD_NEW = """        diagnosticProviderOrder = LCAnisetteLoginProviderSelection.reconciled([], offered: offeredDiagnosticProviders, initializeWhenEmpty: true)
+        lcProviderSelectionError = false
+        loadedPromptID = prompt["id"] as? String"""
+
+LOGIN_SUBMIT_OLD = """            guard let plan = selectedDiagnosticProviders else { return }
+            answer["diagnosticProviderSequence"] = V3DiagnosticProviderPlan.capability"""
+LOGIN_SUBMIT_NEW = """            guard let plan = selectedDiagnosticProviders else {
+                lcProviderSelectionError = true
+                return
+            }
+            lcProviderSelectionError = false
+            answer["diagnosticProviderSequence"] = V3DiagnosticProviderPlan.capability"""
+
+LOGIN_TOGGLE_OLD = '                    Toggle("Try providers in order", isOn: $diagnosticSequenceEnabled)'
+LOGIN_TOGGLE_NEW = """                    Toggle(isOn: $diagnosticSequenceEnabled) {
+                        Text(verbatim: lcProviderCopy("Try providers in order", "按顺序尝试提供程序", "依序嘗試提供者"))
+                    }"""
+
+LOGIN_PATCHES = (
+    (LOGIN_SELECTION_HELPER_OLD, LOGIN_SELECTION_HELPER_NEW, "login provider initialization helper"),
+    (LOGIN_STATE_OLD, LOGIN_STATE_NEW, "login provider validation state"),
+    (LOGIN_SELECTION_OLD, LOGIN_SELECTION_NEW, "login provider reconciliation and copy"),
+    (LOGIN_SUMMARY_OLD, LOGIN_SUMMARY_NEW, "login selected provider summary"),
+    (LOGIN_SUMMARY_VIEW_OLD, LOGIN_SUMMARY_VIEW_NEW, "verbatim login provider summary"),
+    (LOGIN_CHOOSER_OLD, LOGIN_CHOOSER_NEW, "login diagnostic provider controls"),
+    (LOGIN_TOGGLE_OLD, LOGIN_TOGGLE_NEW, "verbatim login provider toggle"),
+    (LOGIN_CHOOSER_HELPER_OLD, LOGIN_CHOOSER_HELPER_NEW, "login provider row container"),
+    (LOGIN_BUTTON_OLD, LOGIN_BUTTON_NEW, "login invalid selection feedback"),
+    (LOGIN_OBSERVERS_OLD, LOGIN_OBSERVERS_NEW, "login provider capability and enable changes"),
+    (LOGIN_LOAD_OLD, LOGIN_LOAD_NEW, "initial login provider choice"),
+    (LOGIN_SUBMIT_OLD, LOGIN_SUBMIT_NEW, "login invalid submission feedback"),
+)
+
+
 def replace_once(text: str, old: str, new: str, label: str) -> str:
     count = text.count(old)
     if count != 1:
@@ -268,6 +540,7 @@ def patch_repository(target_dir: Path) -> bool:
             ANISETTE_ROW_NEW,
             ANISETTE_LIST_RELOAD_NEW,
             ANISETTE_REMOTE_RELOAD_NEW,
+            *(new for _, new, _ in LOGIN_PATCHES),
         )
         if any(token not in text for token in required):
             raise ValueError("Previous Anisette auto-sync patch is partial")
@@ -285,6 +558,7 @@ def patch_repository(target_dir: Path) -> bool:
         (ANISETTE_SELECTION_ACTION_OLD, ANISETTE_SELECTION_ACTION_NEW, "V3AnisetteView server selection action"),
         (ANISETTE_LIST_RELOAD_OLD, ANISETTE_LIST_RELOAD_NEW, "V3AnisetteView saved selection reload"),
         (ANISETTE_REMOTE_RELOAD_OLD, ANISETTE_REMOTE_RELOAD_NEW, "V3AnisetteView selection reconciliation after sync/reset"),
+        *LOGIN_PATCHES,
     ):
         text = replace_once(text, old, new, label)
 

@@ -100,6 +100,11 @@ struct V3AnisetteView: View {
 """
 
 
+# These tests isolate server sync/selection anchors; the login regression suite
+# uses the complete pinned prompt view and executes its Swift selection/submit code.
+FIXTURE_SHELL += "\n\n".join(old for old, _, _ in patch.LOGIN_PATCHES)
+
+
 class AnisetteAutoSyncPatchTests(unittest.TestCase):
     def test_patch_applies_cleanly_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
