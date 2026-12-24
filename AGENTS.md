@@ -20,6 +20,16 @@
   credentials back after a sign-out or reset), and never stop the rewrite without migrating the local items
   back.
 
+- `patch_anisette_client_config.py` uses the same startup hook for explicit client
+  metadata overrides and a separate device-local `adiPb` reset. The exact retained
+  service is `NRG-Wardog/SideStore@dc3f5d7ffc8a21e8ee0fbc1137572e782f0bd223`
+  (official builder `02eef205`'s `ci/issues-native/candidate-graph.json`).
+  Its `AnisetteConfigManager` reads `customAnisetteClientInfo` and
+  `customAnisetteUserAgent` from its own standard defaults before file/default
+  values. Do not write host defaults or modify `scripts/templates/` for this path.
+  A blob-only reset must preserve `identifier`, account/certificate state, header
+  preferences and synchronizable items; an unresolved identity journal blocks it.
+
 ## Refresh scheduler (`LiveContainerSwiftUI/App/AppDelegate.swift`, `scripts/patch_launch_refresh_policy.py`)
 - `recoverAfterLaunchOrResume()` runs in `didFinishLaunching` (background launches included) and on every
   scene activation. A refresh it starts during a background launch takes the run away from the BG task
@@ -48,7 +58,7 @@ After editing either file, update its sha256 there and then `MANIFEST_SHA256` in
   git -C ../LiveContainer worktree add --detach /tmp/lc-pinned 5d2498d4dfffa14c031ca1481ab9f3417bfccc3f
   for s in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock \
            patch_anisette_autosync patch_cert_export_guidance patch_signing_state_reset \
-           patch_refresh_dashboard; do
+           patch_refresh_dashboard patch_anisette_client_config; do
     python3 scripts/$s.py /tmp/lc-pinned; done
   git -C ../LiveContainer worktree remove --force /tmp/lc-pinned
   ```

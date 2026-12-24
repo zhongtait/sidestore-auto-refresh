@@ -60,6 +60,7 @@ jobs:
           python3 sidestore-auto-refresh/scripts/patch_cert_export_guidance.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_signing_state_reset.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_refresh_dashboard.py LiveContainer
+          python3 sidestore-auto-refresh/scripts/patch_anisette_client_config.py LiveContainer
 
       - name: Build Patched Components (TweakLoader, SideStoreSupport & LiveContainerSwiftUI)
         working-directory: LiveContainer

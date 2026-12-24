@@ -39,6 +39,9 @@ FORK_PATCH_SCRIPTS = {
     "patch_guest_orientation.py", "patch_launch_refresh_policy.py", "patch_refresh_recovery_deadlock.py",
     "patch_anisette_autosync.py", "patch_cert_export_guidance.py", "patch_signing_state_reset.py",
     "patch_refresh_dashboard.py",
+    "patch_anisette_client_config.py",
+    "_anisette_client_config_service.py",
+    "_anisette_client_config_ui.py",
 }
 
 _SENSITIVE_ARTIFACT_SUFFIXES = {".p12", ".pfx", ".der", ".pem", ".key"}
