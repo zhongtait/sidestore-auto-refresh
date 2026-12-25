@@ -139,6 +139,139 @@ RETRY_PLAN = """    private static func planRetry(count: Int, safe: Bool, now: D
         }
     }"""
 
+HEARTBEAT_RETRY_POLICY = """// Pre-mutation CoreDevice heartbeat readiness (SS-HEART-C11-S36) can drop once
+// during background wake or tunnel setup. Retry it at most once within the same
+// run without opening any VPN app; never retry when mutation is uncertain.
+enum LiveContainerHeartbeatReadinessRetryPolicy {
+    static let settleDelayNanoseconds: UInt64 = 2_000_000_000
+
+    static func eligibleFailure(_ failure: CombinedFailure, runID: String) -> Bool {
+        failure.operation == "refresh" &&
+            failure.correlationID == runID &&
+            failure.stage == .heartbeat &&
+            failure.code == .failed &&
+            failure.sourceStep == .refreshReadiness &&
+            failure.retryable != false
+    }
+
+    static func permitsRetry(error: Error, runID: String, retryAlreadyAttempted: Bool,
+                             tunnelPresent: Bool, activeRunID: String?, expectedRunID: String?,
+                             requestID: String?, activeRequestID: String?,
+                             record: [String: Any]?, hostHandoffPending: Bool,
+                             uncertainMutationRunID: String?, manifest: [String: Any]?) -> Bool {
+        guard !retryAlreadyAttempted, tunnelPresent, !(error is CancellationError),
+              activeRunID == runID, expectedRunID == runID,
+              let record, record["run_id"] as? String == runID,
+              record["state"] as? String == "running",
+              !hostHandoffPending, uncertainMutationRunID == nil else { return false }
+        if let requestID {
+            guard UUID(uuidString: requestID)?.uuidString == requestID,
+                  activeRequestID == requestID,
+                  record["request_id"] as? String == requestID else { return false }
+        } else {
+            guard activeRequestID == nil,
+                  (record["request_id"] as? String ?? "").isEmpty else { return false }
+        }
+        if let failure = error as? CombinedFailure, !eligibleFailure(failure, runID: runID) {
+            return false
+        }
+        guard let manifest, CombinedVerification.hasCompleteTerminalResults(manifest, runID: runID),
+              manifest["host_handoff"] as? Bool != true,
+              let entries = manifest["results"] as? [[String: Any]], !entries.isEmpty else { return false }
+        return entries.allSatisfy { entry in
+            guard entry["success"] as? Bool == false,
+                  let wire = entry["failure"] as? [String: Any],
+                  wire["correlationID"] as? String == runID,
+                  let failure = CombinedFailure.decode(wire, expectedID: runID) else { return false }
+            return eligibleFailure(failure, runID: runID)
+        }
+    }
+
+    @MainActor
+    static func run(attempt: () async throws -> Void,
+                    mayRetry: (Error) -> Bool,
+                    settle: () async throws -> Void,
+                    prepareRetry: () throws -> Void) async throws {
+        try Task.checkCancellation()
+        do { try await attempt() }
+        catch {
+            try Task.checkCancellation()
+            guard mayRetry(error) else { throw error }
+            try await settle()
+            try Task.checkCancellation()
+            try prepareRetry()
+            // Deliberately outside a retry loop: a second failure is final.
+            try await attempt()
+        }
+    }
+}"""
+
+VPN_RECOVERY_OLD = """        try await LiveContainerVPNRefreshRecoveryPolicy.run(attempt: {
+            try await performRefresh(runID: runID)
+            // Some canonical refresh failures are returned in the terminal
+            // manifest rather than thrown by the AppIntent wrapper.
+            let verification = verifyRefreshManifest(runID: runID.uuidString)
+            if !verification.hostHandoff, let failure = verification.failure { throw failure }
+        }, mayRecover: { error in"""
+
+VPN_RECOVERY_NEW = """        let singleAttempt: () async throws -> Void = {
+            try await performRefresh(runID: runID)
+            // Some canonical refresh failures are returned in the terminal
+            // manifest rather than thrown by the AppIntent wrapper.
+            let verification = verifyRefreshManifest(runID: runID.uuidString)
+            if !verification.hostHandoff, let failure = verification.failure { throw failure }
+        }
+        var heartbeatRetryAttempted = false
+        try await LiveContainerVPNRefreshRecoveryPolicy.run(attempt: {
+            try await LiveContainerHeartbeatReadinessRetryPolicy.run(attempt: singleAttempt, mayRetry: { error in
+                LiveContainerHeartbeatReadinessRetryPolicy.permitsRetry(
+                    error: error, runID: runID.uuidString,
+                    retryAlreadyAttempted: heartbeatRetryAttempted,
+                    tunnelPresent: LiveContainerNetworkPreflight.hasTunnelInterface(),
+                    activeRunID: activeRun == runID ? defaults.string(forKey: activeRunKey) : nil,
+                    expectedRunID: defaults.string(forKey: expectedRunKey),
+                    requestID: requestID, activeRequestID: defaults.string(forKey: activeManualRequestKey),
+                    record: runLedger()[runID.uuidString],
+                    hostHandoffPending: defaults.bool(forKey: hostHandoffKey),
+                    uncertainMutationRunID: defaults.string(forKey: uncertainMutationKey),
+                    manifest: defaults.dictionary(forKey: verificationKey))
+            }, settle: {
+                heartbeatRetryAttempted = true
+                try await Task.sleep(nanoseconds: LiveContainerHeartbeatReadinessRetryPolicy.settleDelayNanoseconds)
+            }, prepareRetry: {
+                guard ownsNetworkRun(),
+                      activeRun == runID,
+                      defaults.string(forKey: activeRunKey) == runID.uuidString,
+                      defaults.string(forKey: expectedRunKey) == runID.uuidString,
+                      !defaults.bool(forKey: hostHandoffKey),
+                      defaults.string(forKey: uncertainMutationKey) == nil,
+                      LiveContainerNetworkPreflight.hasTunnelInterface() else { throw CancellationError() }
+                if let requestID {
+                    guard defaults.string(forKey: activeManualRequestKey) == requestID else { throw CancellationError() }
+                } else {
+                    guard defaults.string(forKey: activeManualRequestKey) == nil else { throw CancellationError() }
+                }
+                defaults.removeObject(forKey: verificationKey)
+                defaults.removeObject(forKey: "liveContainerAutoRefreshReceivedRunID")
+                print("[LIVE_CONTAINER_REFRESH] HEARTBEAT_READINESS_RETRY run_id=\\(runID.uuidString) retry=1")
+            })
+        }, mayRecover: { error in"""
+
+HEARTBEAT_MESSAGE_OLD = """        if refreshSelectionPrecondition != nil, let local = localRefreshMessage { return local }
+        if operation == "refresh", safeCause == nil {
+            return "Refresh failed during \\(stage.rawValue), but no safe underlying cause was available."
+        }"""
+
+HEARTBEAT_MESSAGE_NEW = """        if refreshSelectionPrecondition != nil, let local = localRefreshMessage { return local }
+        // LC_LAUNCH_REFRESH_POLICY_V4: preserve the localized heartbeat message
+        // instead of replacing it with the generic unknown-cause sentence.
+        if operation == "refresh", stage == .heartbeat, safeCause == nil {
+            return message
+        }
+        if operation == "refresh", safeCause == nil {
+            return "Refresh failed during \\(stage.rawValue), but no safe underlying cause was available."
+        }"""
+
 SCHEDULE_ADVANCE_OLD = """        var deadline = defaults.object(forKey: deadlineKey) as? Date
         if deadline == nil || deadline == (defaults.object(forKey: satisfiedDeadlineKey) as? Date) ||
             (defaults.bool(forKey: retryExhaustedKey) && (deadline ?? now) < now) {
@@ -884,6 +1017,7 @@ SUPPORT_EDITS = (
     (READINESS_REPLY_OLD, READINESS_REPLY_NEW, 1),
     (READINESS_WAIT_OLD, READINESS_WAIT_NEW, 1),
     ("public enum LiveContainerRefreshBridge {", "public enum LiveContainerRefreshBridge {\n" + COMMAND_TIMING, 1),
+    (HEARTBEAT_MESSAGE_OLD, HEARTBEAT_MESSAGE_NEW, 1),
     ("    var v3RefreshDispatchedRunID: String?",
      "    var v3RefreshDispatchedRunID: String?\n    fileprivate var pendingDispatchDate: Date?", 1),
     ("                    v3RefreshDispatchedRunID = run\n",
@@ -913,6 +1047,8 @@ HISTORY_NEW = """    static func record(source: String, result: String, detail: 
 # expected counts guard against leaving an unconverted exit in the async path.
 APP_EDITS = (
     (POLICY_OLD, POLICY_NEW, 1),
+    ("enum LiveContainerVPNRefreshRecoveryPolicy {", HEARTBEAT_RETRY_POLICY + "\n\nenum LiveContainerVPNRefreshRecoveryPolicy {", 1),
+    (VPN_RECOVERY_OLD, VPN_RECOVERY_NEW, 1),
     (RECOVER_OLD, RECOVER_NEW, 1),
     (COMPACT_OLD, "\n\n".join((DEADLINE_POLICY, RETRY_PLAN, REQUEST_POLICY, COMPACT_NEW)), 1),
     (SCHEDULE_CHANGED_OLD, SCHEDULE_CHANGED_NEW, 1),

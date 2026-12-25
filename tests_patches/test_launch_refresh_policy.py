@@ -1289,9 +1289,16 @@ class PinnedSchedulerTests(unittest.TestCase):
         chunks.extend([support_declaration("public enum V3RefreshNotificationLocalization {"),
                        support_declaration("enum V3ServiceReadinessProbeState: Equatable {"),
                        support_declaration("extension V3ServiceReadinessFailure {"),
+                       app[app.index("enum LiveContainerHeartbeatReadinessRetryPolicy {"):
+                           declaration_end(app, app.index("enum LiveContainerHeartbeatReadinessRetryPolicy {"))],
                        original("LiveContainerSwiftUI/Utilities/V3Localization.swift")])
         stubs = (REPO_ROOT / "tests/fixtures/livecontainer_scheduler_stubs.swift").read_text(encoding="utf-8")
         stubs = stubs[stubs.index("@MainActor enum LiveContainerNetworkPreflight {"):]
+        stubs = stubs.replace(
+            "@MainActor enum LiveContainerNetworkPreflight {",
+            "@MainActor enum LiveContainerNetworkPreflight {\n    static func hasTunnelInterface() -> Bool { true }",
+            1,
+        )
         stubs = stubs.replace("enum LiveContainerRefreshBridge {", "enum FixtureResults {")
         stubs = stubs.replace("class UNMutableNotificationContent {", """class UNMutableNotificationContent {
     enum Level { case active, passive }
@@ -1455,6 +1462,126 @@ class LaunchRefreshPolicyBehaviorTests(unittest.TestCase):
 
     def test_alarm_change_is_documented(self):
         self.assertIn("does not schedule AlarmKit deadline", patch.ALARM_DISABLE_NEW)
+
+    def test_heartbeat_readiness_retry_policy(self):
+        harness = r"""
+import Foundation
+
+struct CombinedFailure: Error {
+    enum Stage: String { case heartbeat, command, signing, refreshVerification }
+    enum Code: String { case failed, timedOut, cancelled }
+    enum SourceStep: String { case refreshReadiness, refreshApplication }
+    let operation: String
+    let stage: Stage
+    let code: Code
+    let correlationID: String
+    let sourceStep: SourceStep?
+    let retryable: Bool?
+
+    static func decode(_ wire: [String: Any], expectedID: String) -> CombinedFailure? {
+        guard let op = wire["operation"] as? String,
+              let st = (wire["stage"] as? String).flatMap(Stage.init(rawValue:)),
+              let cd = (wire["code"] as? String).flatMap(Code.init(rawValue:)),
+              let id = wire["correlationID"] as? String, id == expectedID else { return nil }
+        let step = (wire["sourceStep"] as? String).flatMap(SourceStep.init(rawValue:))
+        return CombinedFailure(operation: op, stage: st, code: cd, correlationID: id,
+                               sourceStep: step, retryable: wire["retryable"] as? Bool)
+    }
+}
+
+enum CombinedVerification {
+    static func hasCompleteTerminalResults(_ manifest: [String: Any], runID: String) -> Bool {
+        manifest["run_id"] as? String == runID && (manifest["complete"] as? Bool == true)
+    }
+}
+
+__HEARTBEAT_POLICY__
+
+let runID = "11111111-2222-4333-8444-555555555555"
+let reqID = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
+func failure(stage: CombinedFailure.Stage = .heartbeat, code: CombinedFailure.Code = .failed,
+             step: CombinedFailure.SourceStep? = .refreshReadiness, retryable: Bool? = nil,
+             id: String = runID) -> CombinedFailure {
+    CombinedFailure(operation: "refresh", stage: stage, code: code, correlationID: id,
+                    sourceStep: step, retryable: retryable)
+}
+func wire(_ f: CombinedFailure) -> [String: Any] {
+    var d: [String: Any] = ["operation": f.operation, "stage": f.stage.rawValue,
+                            "code": f.code.rawValue, "correlationID": f.correlationID]
+    if let s = f.sourceStep { d["sourceStep"] = s.rawValue }
+    if let r = f.retryable { d["retryable"] = r }
+    return d
+}
+func manifest(entries: [[String: Any]], hostHandoff: Bool = false, complete: Bool = true) -> [String: Any] {
+    ["run_id": runID, "host_handoff": hostHandoff, "complete": complete, "results": entries]
+}
+let hbEntry: [String: Any] = ["success": false, "failure": wire(failure())]
+let autoRecord: [String: Any] = ["run_id": runID, "request_id": "", "state": "running"]
+let manualRecord: [String: Any] = ["run_id": runID, "request_id": reqID, "state": "running"]
+
+func check(error: Error = failure(), retried: Bool = false, tunnel: Bool = true,
+           active: String? = runID, expected: String? = runID, request: String? = nil,
+           activeRequest: String? = nil, record: [String: Any]? = autoRecord,
+           handoff: Bool = false, uncertain: String? = nil,
+           m: [String: Any]? = manifest(entries: [hbEntry])) -> Bool {
+    LiveContainerHeartbeatReadinessRetryPolicy.permitsRetry(
+        error: error, runID: runID, retryAlreadyAttempted: retried, tunnelPresent: tunnel,
+        activeRunID: active, expectedRunID: expected, requestID: request,
+        activeRequestID: activeRequest, record: record, hostHandoffPending: handoff,
+        uncertainMutationRunID: uncertain, manifest: m)
+}
+
+let flags: [Bool] = [
+    check(),                                                                // automatic run allowed
+    check(request: reqID, activeRequest: reqID, record: manualRecord),      // manual run allowed
+    check(error: NSError(domain: "x", code: 1)),                            // non-structured error w/ heartbeat manifest
+    check(error: CancellationError()),                                      // never retry cancellation
+    check(retried: true),                                                   // max once
+    check(tunnel: false),                                                   // never retry without tunnel
+    check(uncertain: runID),                                                // never retry while uncertain
+    check(handoff: true),                                                   // never retry during host handoff
+    check(request: nil, activeRequest: reqID),                              // auto/manual mismatch blocked
+    check(error: failure(stage: .signing, step: .refreshApplication)),      // non-heartbeat error blocked
+    check(error: failure(retryable: false)),                                // non-retryable blocked
+    check(m: nil),                                                          // missing manifest blocked
+    check(m: manifest(entries: [hbEntry], complete: false)),                // incomplete manifest blocked
+    check(m: manifest(entries: [hbEntry], hostHandoff: true)),              // host handoff manifest blocked
+    check(m: manifest(entries: [hbEntry, ["success": true]])),              // mixed batch blocked
+    check(m: manifest(entries: [hbEntry, ["success": false, "failure": wire(failure(stage: .signing))]])),
+]
+// Exercise run(): retries once and succeeds; second failure is final (no loop).
+@main struct HeartbeatRetryHarness {
+    @MainActor static func main() async throws {
+        print(flags.map { $0 ? "1" : "0" }.joined())
+        final class Box: @unchecked Sendable { var attempts = 0; var settles = 0; var prepares = 0 }
+        let recover = Box()
+        try await LiveContainerHeartbeatReadinessRetryPolicy.run(attempt: {
+            recover.attempts += 1
+            if recover.attempts == 1 { throw failure() }
+        }, mayRetry: { _ in check() }, settle: { recover.settles += 1 }, prepareRetry: { recover.prepares += 1 })
+        precondition(recover.attempts == 2 && recover.settles == 1 && recover.prepares == 1)
+
+        let twice = Box()
+        do {
+            try await LiveContainerHeartbeatReadinessRetryPolicy.run(attempt: {
+                twice.attempts += 1
+                throw failure()
+            }, mayRetry: { _ in check(retried: twice.settles > 0) },
+               settle: { twice.settles += 1 }, prepareRetry: { twice.prepares += 1 })
+            fatalError("Expected second failure")
+        } catch {
+            precondition(twice.attempts == 2 && twice.settles == 1 && twice.prepares == 1)
+        }
+    }
+}
+"""
+        output = _compile_and_run(self, harness.replace("__HEARTBEAT_POLICY__", patch.HEARTBEAT_RETRY_POLICY),
+                                  async_main=True).strip()
+        self.assertEqual(output, "1110000000000000")
+
+    def test_heartbeat_message_preserves_localized_stage_text(self):
+        self.assertIn("if operation == \"refresh\", stage == .heartbeat, safeCause == nil {", patch.HEARTBEAT_MESSAGE_NEW)
+        self.assertIn("return message", patch.HEARTBEAT_MESSAGE_NEW)
 
 
 class LaunchRefreshPolicyTests(unittest.TestCase):
