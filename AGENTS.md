@@ -37,8 +37,10 @@
   `applicationState != .background` guard and the one-attempt-per-schedule-period hold.
 - `Bundle.main/embedded.mobileprovision` is the install-time profile. A refresh renews the profile in the
   device's profile store, so never treat the bundled one as the current expiry once a verified refresh exists.
-- Automatic runs (background task, launch/resume) need Wi-Fi and an already connected LocalDevVPN tunnel;
-  only manual runs may open the VPN app.
+- Automatic runs (background task, launch/resume) need Wi-Fi and an already connected tunnel.
+  Only manual runs may open LocalDevVPN. `patch_router_loopback.py` suppresses activation when
+  it detects the on-LAN router pair. The service reads its own temporary `TunnelOverridePeerIp`
+  at refresh time. Keep addresses out of the ledger and retain the original readiness checks.
 - `tests_patches/test_launch_refresh_policy.py` runs the shipped `recoverAfterLaunchOrResume()` and
   `schedule()` fragments in a stand-in scheduler; add a scenario there for every scheduling change.
 
@@ -58,7 +60,7 @@ After editing either file, update its sha256 there and then `MANIFEST_SHA256` in
   git -C ../LiveContainer worktree add --detach /tmp/lc-pinned 5d2498d4dfffa14c031ca1481ab9f3417bfccc3f
   for s in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock \
            patch_anisette_autosync patch_cert_export_guidance patch_signing_state_reset \
-           patch_refresh_dashboard patch_anisette_client_config; do
+           patch_refresh_dashboard patch_anisette_client_config patch_router_loopback; do
     python3 scripts/$s.py /tmp/lc-pinned; done
   git -C ../LiveContainer worktree remove --force /tmp/lc-pinned
   ```

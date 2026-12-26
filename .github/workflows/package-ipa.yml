@@ -60,6 +60,7 @@ jobs:
           python3 sidestore-auto-refresh/scripts/patch_signing_state_reset.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_refresh_dashboard.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_anisette_client_config.py LiveContainer
+          python3 sidestore-auto-refresh/scripts/patch_router_loopback.py LiveContainer
 
       - name: Build Patched Components (TweakLoader, SideStoreSupport & LiveContainerSwiftUI)
         working-directory: LiveContainer
@@ -126,6 +127,7 @@ jobs:
               "ipa-work/Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore": [
                   b"V3SideStoreService",
                   b"execute:reply:",
+                  b"TunnelOverridePeerIp",
               ],
               target_support: [
                   b"v3Execute",
@@ -136,6 +138,7 @@ jobs:
                   b"V3AccountDatabaseActivationPendingV1",
                   b"[LC_KEYCHAIN_LOCAL]",
                   b".LCAnisetteClientConfigRequestV1.plist",
+                  b"TunnelOverridePeerIp",
               ],
               target_tl: [
                   b"_forceUpdateInterfaceOrientationIncludingRetargeting:",
@@ -147,6 +150,7 @@ jobs:
                   b"Reset Saved Signing State",
                   b"LC_HOME_REFRESH_OVERVIEW",
                   b"HEARTBEAT_READINESS_RETRY",
+                  b"router_loopback_pair",
               ],
           }
           for bin_path, tokens in checks.items():

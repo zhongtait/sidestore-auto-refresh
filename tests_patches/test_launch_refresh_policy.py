@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts import patch_router_loopback as loopback
 from scripts import patch_launch_refresh_policy as patch
 from scripts import patch_refresh_recovery_deadlock as recovery
 from tests.support.product_sources import SOURCES, declaration_end
@@ -456,6 +457,11 @@ def _compile_and_run(test: unittest.TestCase, source_text: str, *, async_main=Fa
 # Suspend the external operations at known boundaries. The patched scheduler,
 # including its task callbacks, ledger, verification and recovery, runs unchanged.
 BACKGROUND_HARNESS = r"""
+@MainActor enum LCRouterLoopback {
+    static var preferredPeer: String?
+    __LOOPBACK_OBSERVATION__
+}
+
 enum V3SharedRefreshStore {
     static let suite = "test.lc.delivery." + UUID().uuidString
     static let defaults = UserDefaults(suiteName: suite)!
@@ -590,6 +596,9 @@ __CALLBACK_RECEIPT__
     static func refreshAllApps(runID: UUID) async throws {
         calls += 1
         let d = LiveContainerAutoRefreshScheduler.defaults
+        precondition(d.object(forKey: LCRouterLoopback.observationKey) == nil)
+        let hint = LCRouterLoopback.preferredPeer == nil ? "notDetected" : "registered"
+        d.set(["run_id": runID.uuidString, "hint": hint], forKey: LCRouterLoopback.observationKey)
         try await pause(.connecting)
         d.set(runID.uuidString, forKey: LiveContainerAutoRefreshScheduler.uncertainMutationKey)
         RefreshHandler.shared.sent(runID.uuidString)
@@ -1337,8 +1346,57 @@ __STATUS_RECOVERY__
         precondition(start.sound != nil && start.interruptionLevel == .active)
     }
 
+    static func exerciseRouterLoopback() async {
+        typealias Network = LiveContainerNetworkPreflight
+        let peer = "192.168.1.241"
+        // A missing tunnel exercises initial activation. With a tunnel, a
+        // pre-mutation noVPN result normally allows one manual recovery.
+        FixtureResults.resultFailure = .command
+        defer {
+            FixtureResults.resultFailure = nil
+            LCRouterLoopback.preferredPeer = nil
+            Network.tunnel = true
+        }
+        for (detected, afterWiFi, tunnel, attempts) in [
+            (false, false, false, 1), (false, false, true, 2),
+            (true, false, false, 0), (true, false, true, 1),
+            (true, true, true, 1), (false, true, true, 1)
+        ] {
+            arm(.none)
+            UIApplication.state = .active
+            LCRouterLoopback.preferredPeer = detected ? peer : nil
+            // A pair present at admission or at recovery prevents opening another VPN.
+            Network.onWiFiCheck = { LCRouterLoopback.preferredPeer = afterWiFi ? peer : nil }
+            Network.tunnel = tunnel
+            Network.opens = 0
+            let request = UUID().uuidString
+            let ok = await execute(source: "manual", manualRequestID: request, manualOrigin: "home")
+            precondition(!ok && Network.opens == (detected || afterWiFi ? 0 : 1) && Bridge.calls == attempts)
+            let (id, record) = runLedger().first!
+            let expected = detected ? "detected" : "notDetected"
+            precondition(record["router_loopback_pair"] as? String == expected)
+            precondition(record["network_preflight"] as? String == (attempts == 0 ? "failed" : "passed"))
+            func diagnostic(_ row: [String: Any]) -> String {
+                V3RefreshAllFailureDiagnostics.text(requestID: request, runID: id, record: row)!
+            }
+            precondition(diagnostic(record).contains("router_loopback_pair=" + expected))
+            let hint = attempts == 0 ? "unknown" : (afterWiFi ? "registered" : "notDetected")
+            precondition(diagnostic(record).contains("router_loopback_hint=" + hint))
+            var malformed = record
+            malformed["router_loopback_pair"] = peer
+            malformed["router_loopback_hint"] = peer
+            precondition(!diagnostic(malformed).contains(peer))
+            malformed["failure"] = nil
+            malformed["router_loopback_pair"] = nil
+            precondition(diagnostic(malformed).contains("router_loopback_pair=unknown"))
+        }
+    }
+
     static func exerciseHeartbeatRetry() async {
-        for wifiLost in [true, false] {
+        defer { LCRouterLoopback.preferredPeer = nil }
+        for (interrupted, detected, changed) in [(true, false, false), (false, false, false),
+                                                 (false, true, false), (true, true, false), (true, true, true)] {
+            LCRouterLoopback.preferredPeer = detected ? "192.168.1.241" : nil
             let target = arm(.delivered)
             FixtureResults.resultFailure = .heartbeat
             let task = BGProcessingTask()
@@ -1347,9 +1405,14 @@ __STATUS_RECOVERY__
             let work = automaticRun!.work!, id = activeRun!.uuidString
             let first = defaults.dictionary(forKey: verificationKey)!
             precondition(verifyRefreshManifest(runID: id).failure?.stage == .heartbeat)
-            // Only the first attempt fails. Keep the tunnel up in both cases.
+            // Only the first attempt fails. Keep the tunnel up in every case.
             FixtureResults.resultFailure = nil
-            if wifiLost {
+            if interrupted && detected {
+                // Wi-Fi and utun survive but the previous pair has disappeared or changed.
+                LiveContainerNetworkPreflight.onWiFiCheck = {
+                    LCRouterLoopback.preferredPeer = changed ? "192.168.2.241" : nil
+                }
+            } else if interrupted {
                 LiveContainerNetworkPreflight.error = NSError(domain: "LiveContainerRefresh.Network", code: 1)
             }
             Bridge.stop = .none
@@ -1357,11 +1420,11 @@ __STATUS_RECOVERY__
             await work.value
             precondition(LiveContainerNetworkPreflight.checks == 2)
             precondition(LiveContainerNetworkPreflight.runIDs.suffix(2) == [id, id])
-            precondition(task.completions == [!wifiLost] && Bridge.calls == (wifiLost ? 1 : 2))
+            precondition(task.completions == [!interrupted] && Bridge.calls == (interrupted ? 1 : 2))
             let record = runLedger()[id]!
-            if wifiLost {
-                precondition(defaults.string(forKey: healthStateKey) == "WIFI_UNAVAILABLE")
-                precondition(record["network_preflight"] as? String == "failed")
+            if interrupted {
+                precondition(defaults.string(forKey: healthStateKey) == (detected ? "REFRESH_FAILED" : "WIFI_UNAVAILABLE"))
+                precondition(record["network_preflight"] as? String == (detected ? "passed" : "failed"))
                 precondition((record["manifest_summary"] as? [String: Any])?["failed_count"] as? Int == 1)
                 precondition(NSDictionary(dictionary: first).isEqual(defaults.dictionary(forKey: verificationKey)))
                 precondition(defaults.string(forKey: "liveContainerAutoRefreshReceivedRunID") == id)
@@ -1390,6 +1453,7 @@ __STATUS_RECOVERY__
         await LiveContainerAutoRefreshScheduler.exerciseVerificationRace()
         await LiveContainerAutoRefreshScheduler.exerciseRelaunch()
         await LiveContainerAutoRefreshScheduler.exercisePreflight()
+        await LiveContainerAutoRefreshScheduler.exerciseRouterLoopback()
         await RecoveryStore().exerciseLateReply()
         await LiveContainerAutoRefreshScheduler.exerciseUnconfirmedReadback()
         await LiveContainerAutoRefreshScheduler.exerciseHeartbeatRetry()
@@ -1413,17 +1477,20 @@ class PinnedSchedulerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for path in patch.PATCHES:
+            for path in set(patch.PATCHES) | {loopback.SHELL, loopback.CLIENT}:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(original(path), encoding="utf-8")
             self.assertTrue(patch.patch_repository(root))
+            self.assertTrue(loopback.patch_repository(root))
+            self.assertFalse(loopback.patch_repository(root))
             app = (root / patch.APP_PATH).read_text(encoding="utf-8")
             support = (root / patch.SUPPORT_PATH).read_text(encoding="utf-8")
+            shell = (root / loopback.SHELL).read_text(encoding="utf-8")
 
         # Reuse the maintained declaration boundaries, but take the scheduler
         # from the patched owner rather than a template or the upstream blob.
         sources = {str(patch.APP_PATH): app, str(patch.SUPPORT_PATH): support,
-                   "LiveContainerSwiftUI/Views/V3UnifiedShell.swift": original("LiveContainerSwiftUI/Views/V3UnifiedShell.swift")}
+                   str(loopback.SHELL): shell}
         chunks = []
         for role in ("combined_failure", "v3_wire_contract", "host_behavioral_primitives",
                      "livecontainer_refresh_policy", "livecontainer_vpn_recovery", "livecontainer_refresh_scheduler"):
@@ -1442,22 +1509,43 @@ class PinnedSchedulerTests(unittest.TestCase):
                        original("LiveContainerSwiftUI/Utilities/V3Localization.swift")])
         stubs = (REPO_ROOT / "tests/fixtures/livecontainer_scheduler_stubs.swift").read_text(encoding="utf-8")
         stubs = stubs[stubs.index("@MainActor enum LiveContainerNetworkPreflight {"):]
-        stubs = stubs.replace(
-            "@MainActor enum LiveContainerNetworkPreflight {",
-            "@MainActor enum LiveContainerNetworkPreflight {\n    static func hasTunnelInterface() -> Bool { true }",
-            1,
-        )
+        # Run the real Wi-Fi and tunnel checks with only OS observations and URL opening stubbed.
+        check = app.index("    static func check(allowForegroundActivation:")
+        preflight = app[check:declaration_end(app, check)]
+        enable = "    static func enableInForeground(runID: String) async throws {"
+        stubs = stubs.replace("        return false\n    }\n" + enable, """
+        return try await observe(allowForegroundActivation: allowForegroundActivation, runID: runID, ownsRun: ownsRun)
+    }
+    static var tunnel = true, opens = 0
+    static func hasTunnelInterface() -> Bool { tunnel }
+    static var onWiFiCheck: (() -> Void)?
+    static func wifiAvailable() async -> Bool {
+        onWiFiCheck?()
+        onWiFiCheck = nil
+        return true
+    }
+    static func failure(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: "LiveContainerRefresh.Network", code: code)
+    }
+""" + preflight.replace("func check(", "func observe(") + "\n" + enable + """
+        opens += 1
+        tunnel = true""", 1)
         stubs = stubs.replace("enum LiveContainerRefreshBridge {", "enum FixtureResults {")
         stubs = stubs.replace("retryable: resultRetryable).wire",
-                              "retryable: resultRetryable, sourceStep: .refreshReadiness).wire")
+                              """retryable: resultRetryable, sourceStep: .refreshReadiness,
+                signingContext: stage == .command ? ["refresh_failure_kind": "noVPN", "refresh_readiness_reason": "vpnUnavailable"] : [:]).wire""")
         stubs = stubs.replace("class UNMutableNotificationContent {", """class UNMutableNotificationContent {
     enum Level { case active, passive }
     var interruptionLevel = Level.active""")
         stubs = stubs.replace("        checks += 1", """        let d = LiveContainerAutoRefreshScheduler.defaults
-        precondition(allowForegroundActivation == (d.string(forKey: LiveContainerAutoRefreshScheduler.activeManualOriginRunKey) == runID))
+        let manual = d.string(forKey: LiveContainerAutoRefreshScheduler.activeManualOriginRunKey) == runID
+        precondition(allowForegroundActivation == (manual && LCRouterLoopback.preferredPeer == nil))
         checks += 1
         try await LiveContainerRefreshBridge.pause(.network)""")
+        hint_type = support_declaration("public enum Hint: String {")
+        hint_key = next(line for line in support.splitlines() if "public static let observationKey =" in line)
         harness = (BACKGROUND_HARNESS.replace("__CALLBACK_RECEIPT__", patch.CALLBACK_RECEIPT)
+                   .replace("__LOOPBACK_OBSERVATION__", hint_type + "\n" + hint_key)
                    .replace("__RECONCILE_LOST_REFRESH__", recovery.RECONCILE_NEW.replace("@Published ", ""))
                    .replace("__STATUS_RECOVERY__", recovery.CLEAR_STALE_UNCERTAIN_NEW)
                    .replace("__COMMAND_TIMING__", support_declaration("@MainActor public static func pendingCommandStart("))

@@ -42,6 +42,8 @@ FORK_PATCH_SCRIPTS = {
     "patch_anisette_client_config.py",
     "_anisette_client_config_service.py",
     "_anisette_client_config_ui.py",
+    "patch_router_loopback.py",
+    "_router_loopback_preflight.py",
 }
 
 _SENSITIVE_ARTIFACT_SUFFIXES = {".p12", ".pfx", ".der", ".pem", ".key"}

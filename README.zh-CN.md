@@ -47,11 +47,19 @@ GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已�
 
 **切换到不同的 Wi-Fi 子网后，请先更新两个地址，再续签。**
 
+### 路由器回环与 Loon（实验性）
+
+在 iOS 26.4 及以上版本，如果路由器已配置同网段双地址回环，保持 Loon 连接，并开启 **设置 → 服务 → 连接 → 使用本地 VPN**。路由器同时给其他应用提供的跨网段回环可以保留。
+
+当同一条纯 IPv4 隧道在当前私有 Wi-Fi 子网内只有两个相邻的 `/32` 目标时，刷新会临时优先使用较大的地址，保留已保存的设备地址设置。识别到这对路由时，刷新不会拉起 LocalDevVPN。地址不明确时沿用内置 SideStore 的选址逻辑。
+
+如果「刷新全部」失败，复制的诊断中 `router_loopback_pair=detected` 表示主应用发现了这对路由，`router_loopback_hint=registered` 表示内置服务已读回临时地址。实际连接仍取决于设备探测、配对和 CoreDevice 心跳。
+
 ### 登录并续签
 
 认证使用外部 Mac anisette 服务 `mac-ani.jkcoxson.com`，并在 Keychain 中保留其身份信息。这涉及对第三方的网络与隐私信任，并非完全本地认证。登录前请评估这项依赖，不要公开服务提供方的身份数据。
 
-1. 连接 Wi-Fi 和 LocalDevVPN 后，在应用中打开 **Settings → Account and Signing → Sign In / Authenticate**。
+1. 连接 Wi-Fi 并按上文选定的方式建立隧道后，在应用中打开 **Settings → Account and Signing → Sign In / Authenticate**。
 2. 打开 **Refresh**，先执行一次手动续签。
 3. 在续签历史和验证结果中确认最终成功。任务开始或控制权交接并不代表续签成功。
 4. 手动续签成功后，再在 **Refresh** 中开启自动续签，选择可用的每六小时、每天或每周计划。

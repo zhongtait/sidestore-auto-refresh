@@ -47,11 +47,19 @@ For example, only on a `192.168.1.x` network with mask `255.255.255.0`, unused `
 
 **When the Wi-Fi subnet changes, update both addresses before refreshing.**
 
+### Router loopback with Loon (experimental)
+
+On iOS 26.4 or later, if the router already reflects two addresses on the Wi-Fi subnet, keep Loon connected and **Settings → Services → Connection → Use Local VPN** enabled. Other apps can continue using a separate off-subnet loopback.
+
+When a single IPv4-only tunnel has exactly two adjacent `/32` destinations on the private Wi-Fi subnet, refresh temporarily prefers the higher address. Saved device preferences take precedence. Refresh skips launching LocalDevVPN when it detects this pair. Ambiguous routes leave the built-in SideStore selection in place.
+
+In copied Refresh All failure details, `router_loopback_pair=detected` means the host observed the routes. `router_loopback_hint=registered` means the service read back the temporary preference. Device probing, pairing and the CoreDevice heartbeat must still succeed.
+
 ### Sign in and refresh
 
 Authentication uses the external Mac anisette provider `mac-ani.jkcoxson.com` and retains its identity in Keychain. This is a third-party network/privacy trust boundary, not entirely local authentication. Review it before signing in; do not publish provider identity material.
 
-1. With Wi-Fi and LocalDevVPN connected, open **Settings → Account and Signing → Sign In / Authenticate** in the installed app.
+1. With Wi-Fi and the chosen tunnel connected, open **Settings → Account and Signing → Sign In / Authenticate** in the installed app.
 2. Open **Refresh** and run a manual refresh.
 3. Check the final result in refresh history/verification. Starting a task or handing it off is not a successful refresh.
 4. Only after a manual refresh succeeds, enable automatic refresh in **Refresh** and choose an available six-hour, daily, or weekly schedule.
