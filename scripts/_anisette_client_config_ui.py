@@ -6,12 +6,8 @@ ROW_NEW = ROW_OLD + "\n                LCAnisetteClientConfigLink()"
 LOGIN_OLD = "        if !auth.diagnosticProviderResults.isEmpty {"
 LOGIN_NEW = r'''        if !auth.isSignedIn,
            let failure = auth.state == "failed" ? auth.terminalDiagnosticFailure : visiblePromptFailure,
-           LCAnisetteClientConfigCopy.showSignInHint(failure) {
-            Text(verbatim: LCAnisetteClientConfigCopy.text(
-                "Apple rejected sign-in (-29004). If you used Configured Remote Server, compare the Anisette and SideSign User-Agents in Settings → Anisette Servers → Client configuration. Keep your account and pairing data.",
-                "Apple 拒绝了登录（-29004）。若使用「已配置的远程服务器」，可在「设置 → Anisette 服务器 → 客户端配置」中对照 Anisette 和 SideSign 的 User-Agent。请保留账号和配对数据。",
-                "Apple 拒絕登入（-29004）。若使用「已設定的遠端伺服器」，可在「設定 → Anisette 伺服器 → 用戶端設定」中比對 Anisette 和 SideSign 的 User-Agent。請保留帳號和配對資料。",
-                locale: displayLocale))
+           let hint = LCAnisetteClientConfigCopy.signInHelp(failure, locale: displayLocale) {
+            Text(verbatim: hint)
                 .font(.footnote).foregroundColor(.secondary)
         }
 ''' + LOGIN_OLD
@@ -19,6 +15,27 @@ LOGIN_NEW = r'''        if !auth.isSignedIn,
 SHELL_ADDITIONS = r'''// LC_ANISETTE_CLIENT_CONFIG_V1: explicit configuration for the selected server.
 // These strings are absent from the shipped host catalog. Render them verbatim.
 private enum LCAnisetteClientConfigCopy {
+    static func signInHelp(_ failure: [String: Any], locale: Locale) -> String? {
+        if showSignInHint(failure) {
+            return text(
+                "Apple rejected sign-in (-29004). If you used Configured Remote Server, compare the Anisette and SideSign User-Agents in Settings → Services → Anisette Servers → Client configuration. Keep your account and pairing data.",
+                "Apple 拒绝了登录（-29004）。若使用「已配置的远程服务器」，可在「设置 → 服务 → Anisette 服务器 → 客户端配置」中对照 Anisette 和 SideSign 的 User-Agent。请保留账户和配对数据。",
+                "Apple 拒絕登入（-29004）。若使用「已設定的遠端伺服器」，可在「設定 → 服務 → Anisette 伺服器 → 用戶端設定」中比對 Anisette 和 SideSign 的 User-Agent。請保留帳號和配對資料。",
+                locale: locale)
+        }
+        // The canonical encoder validates signingContext. Do not infer a cause
+        // from the message or from its fallback stage/code for missing fields.
+        guard failure["stage"] as? String == "authentication",
+              failure["code"] as? String == "failed",
+              V3AuthFailureDiagnosticsPolicy.diagnosticCode(for: failure) == "SS-AUTH-C11-S03-T01-A00"
+        else { return nil }
+        return text(
+            "The server reported an error during Apple sign-in. This ID alone does not indicate a wrong password. Check server_code in Technical details.",
+            "Apple 登录时服务器返回错误。仅凭此编号无法判断密码是否有误。请展开「技术详细信息」查看 server_code。",
+            "Apple 登入時伺服器回報錯誤。僅憑此編號無法判斷密碼是否有誤。請展開「技術詳細資訊」查看 server_code。",
+            locale: locale)
+    }
+
     static func showSignInHint(_ failure: [String: Any]) -> Bool {
         guard failure["stage"] as? String == "authentication",
               failure["sourceStep"] as? String == "appleAuthentication",
@@ -188,7 +205,7 @@ struct LCAnisetteClientConfigView: View {
         } message: {
             Text(verbatim: copy(
                 "This clears only this device's saved adi.pb and restarts the service to clear its cache. Your account, certificate, device identifier and saved request headers are preserved. The next sign-in acquires new Anisette data.",
-                "仅清除本机保存的 adi.pb，并重启服务以清空其缓存。保留账号、证书、设备标识符和已保存的请求头。下次登录会重新获取 Anisette 数据。",
+                "仅清除本机保存的 adi.pb，并重启服务以清空其缓存。保留账户、证书、设备标识符和已保存的请求头。下次登录会重新获取 Anisette 数据。",
                 "只清除此裝置儲存的 adi.pb，並重新啟動服務以清空其快取。保留帳號、憑證、裝置識別碼和已儲存的要求標頭。下次登入會重新取得 Anisette 資料。"))
         }
     }
@@ -307,7 +324,7 @@ struct LCAnisetteClientConfigView: View {
         } footer: {
             Text(verbatim: copy(
                 "Use this after saving a different client configuration when you need newly acquired Anisette data. Account credentials, certificates and saved headers are retained. Retry sign-in manually afterward.",
-                "保存不同的客户端配置后，如需重新获取 Anisette 数据，可使用此操作。保留账号凭据、证书和已保存的请求头，完成后请手动重试登录。",
+                "保存不同的客户端配置后，如需重新获取 Anisette 数据，可使用此操作。保留账户凭据、证书和已保存的请求头，完成后请手动重试登录。",
                 "儲存不同的用戶端設定後，如需重新取得 Anisette 資料，可使用此操作。保留帳號登入資料、簽署憑證和已儲存的要求標頭，完成後請手動重試登入。"))
         }
     }

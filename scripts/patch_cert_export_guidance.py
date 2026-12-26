@@ -106,20 +106,20 @@ SETTINGS_SUCCESS_NEW = """                v3CompleteSideStoreCertificateImport(c
                     if !isAuthenticated || !hasAccount || !hasTeam {
                         switch lang {
                         case .simplifiedChinese:
-                            customCertGuidance = "内置 SideStore 尚未登录。请在本设置页顶部打开「账户与签名」登录 Apple ID（或在「应用与数据 -> SideStore 备份」中导入账户备份），然后再重新导入或刷新证书。"
+                            customCertGuidance = "内置 SideStore 尚未登录。请在「账户与签名」登录，或到「应用与数据 → SideStore 备份」导入账户，再重试。"
                         case .traditionalChinese:
-                            customCertGuidance = "內建 SideStore 尚未登入。請於本設定頁頂部打開「帳號與簽署」登入 Apple ID（或在「應用程式與資料 -> SideStore 備份」中匯入帳戶備份），然後再重新匯入或重新整理憑證。"
+                            customCertGuidance = "內建 SideStore 尚未登入。請在「帳號與簽署」登入，或到「應用程式與資料 → SideStore 備份」匯入帳號，再試一次。"
                         default:
                             customCertGuidance = "Embedded SideStore is not signed in yet. Open Settings -> Account and Signing to sign in (or import an account backup under Settings -> Apps and Data -> SideStore Backups), then try importing or refreshing the certificate again."
                         }
                     } else if !hasActiveCert {
                         switch lang {
                         case .simplifiedChinese:
-                            customCertGuidance = "本机内置 SideStore 中尚无激活的签名证书。请在本设置页顶部打开「账户与签名」登录 Apple ID：用 iLoader 安装时会直接复用安装用的证书，否则可在「账户与签名 -> 证书」申请或选择证书。也可以在另一台设备的「设置 -> 应用与数据 -> SideStore 备份」导出账户，再在本设备导入。"
+                            customCertGuidance = "本机尚未选用签名证书。请到「账户与签名 → 证书」选择已有证书或申请新证书。"
                         case .traditionalChinese:
-                            customCertGuidance = "本機內建 SideStore 中尚無啟用的簽署憑證。請於本設定頁頂部打開「帳號與簽署」登入 Apple ID：以 iLoader 安裝時會直接沿用安裝用的憑證，否則可在「帳號與簽署 -> 憑證」申請或選擇憑證。也可以在另一台裝置的「設定 -> 應用程式與資料 -> SideStore 備份」匯出帳戶，再於本裝置匯入。"
+                            customCertGuidance = "此裝置尚未選用簽署憑證。請到「帳號與簽署 → 憑證」選擇現有憑證或申請新憑證。"
                         default:
-                            customCertGuidance = "Embedded SideStore has no active signing certificate on this device yet. Sign in under Settings -> Account and Signing: an iLoader install reuses its installation certificate, otherwise request or select one under Account and Signing -> Certificates. You can also export the account from another device under Settings -> Apps and Data -> SideStore Backups and import it here."
+                            customCertGuidance = "No signing certificate is selected on this device. Open Settings -> Account and Signing -> Certificates to choose an existing certificate or request a new one."
                         }
                     }
                 }
@@ -142,9 +142,9 @@ CERTS_EMPTY_NEW = """            Section(V3Localization.text("On This Device (\\
                     let note: String = {
                         switch lang {
                         case .simplifiedChinese:
-                            return "当前设备上未保存激活证书。用 iLoader 安装时，登录后会直接复用安装用的证书；否则可在下方从开发者门户申请新证书，或在另一台设备的「设置 -> 应用与数据 -> SideStore 备份」导出账户并在此导入。"
+                            return "本机暂无证书。用 iLoader 安装后，登录即可复用安装证书。也可在下方申请证书，或到「设置 → 应用与数据 → SideStore 备份」导入账户。"
                         case .traditionalChinese:
-                            return "目前裝置上未儲存啟用憑證。以 iLoader 安裝時，登入後會直接沿用安裝用的憑證；否則可在下方從開發者入口網站申請新憑證，或在另一台裝置的「設定 -> 應用程式與資料 -> SideStore 備份」匯出帳戶並在此匯入。"
+                            return "此裝置尚無憑證。透過 iLoader 安裝後，登入即可沿用安裝憑證。也可在下方申請憑證，或到「設定 → 應用程式與資料 → SideStore 備份」匯入帳號。"
                         default:
                             return "No active certificate is stored on this device. After signing in, an iLoader install reuses its installation certificate; otherwise request one from Developer Portal below, or export the account from another device under Settings -> Apps and Data -> SideStore Backups and import it here."
                         }

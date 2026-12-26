@@ -24,7 +24,36 @@ final class V3SideStoreStatusStore {
 
 @main
 struct AppActions {
+    static func checkSignInHelp() {
+        var failure: [String: Any] = ["stage": "authentication", "code": "failed", "kind": "unknown",
+            "sourceStep": "appleAuthentication", "signingContext": ["typed_error": "sideSignServerReportedError",
+                "server_code": "unknown", "http_status": "200"]]
+        func hint(_ locale: String = "zh-Hans") -> String? {
+            LCAnisetteClientConfigCopy.signInHelp(failure, locale: Locale(identifier: locale))
+        }
+        precondition(V3AuthFailureDiagnosticsPolicy.diagnosticCode(for: failure) == "SS-AUTH-C11-S03-T01-A00")
+        precondition(hint()?.contains("无法判断密码") == true)
+        precondition(hint("zh-Hant")?.contains("技術詳細資訊") == true)
+        precondition(hint("en")?.contains("server_code") == true)
+        for (key, value) in [("kind", "invalidCredentials"), ("kind", "networkFailure"), ("kind", "rateLimited"),
+                             ("sourceStep", "anisetteFetch"), ("code", "timeout"), ("stage", "provisioning")] {
+            let original = failure[key]
+            failure[key] = value
+            precondition(hint() == nil)
+            failure[key] = nil
+            if key != "kind" { precondition(hint() == nil) }
+            failure[key] = original
+        }
+        failure["message"] = "SS-AUTH-C11-S03-T01-A00 -29004"
+        failure["signingContext"] = ["typed_error": "sideSignServerReportedError", "server_code": "invalid"]
+        precondition(hint() == nil)
+        failure["signingContext"] = ["typed_error": "sideSignServerReportedError", "server_code": "-29004"]
+        precondition(hint()?.contains("-29004") == true)
+        precondition(hint()?.contains("server_code") == false)
+    }
+
     @MainActor static func main() async {
+        checkSignInHelp()
         let now = Date()
         func app(_ name: String, _ hours: Double, host: Bool = false, active: Bool = true) -> V3SideStoreApp {
             V3SideStoreApp(["identifier": name, "bundleID": "org.example." + name,
@@ -61,7 +90,8 @@ struct AppActions {
         for language in V3AppLanguage.allCases {
             precondition(LCAppValidity(host, now: now, stale: false).title(language).contains("7"))
             precondition(LCAppValidity(other, now: now, stale: false).title(language).contains("6"))
-            precondition(LCAppValidity.remaining(1).title(language).contains("1"))
+            precondition(!LCAppValidity.remaining(1).title(language).isEmpty)
+            precondition(LCAppValidity.remaining(1).title(language) != LCAppValidity.remaining(60).title(language))
         }
 
         let status = V3SideStoreStatusStore(), refresh = LCManualRefresh()

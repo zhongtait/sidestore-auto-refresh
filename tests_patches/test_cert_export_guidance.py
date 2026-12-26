@@ -117,9 +117,12 @@ class CertExportGuidancePatchTests(unittest.TestCase):
             self.assertIn("Settings -> Account and Signing", settings_content)
             self.assertIn("Settings -> Apps and Data -> SideStore Backups", settings_content)
             self.assertIn("内置 SideStore 尚未登录", settings_content)
-            self.assertIn("本机内置 SideStore 中尚无激活的签名证书", settings_content)
+            self.assertIn("账户与签名 → 证书", settings_content)
+            signed_in = settings_content.split("else if !hasActiveCert {")[1].split("errorInfo =")[0]
+            for prompt in ("登录", "登入", "Sign in"):
+                self.assertNotIn(prompt, signed_in)
             self.assertIn("「帳號與簽署」", settings_content)
-            self.assertIn("應用程式與資料 -> SideStore 備份", settings_content)
+            self.assertIn("應用程式與資料 → SideStore 備份", settings_content)
             self.assertNotIn("帳戶與簽署", settings_content)
             self.assertNotIn("App 與資料", settings_content)
             # Nuke SideStore belongs to patch_signing_state_reset.py.

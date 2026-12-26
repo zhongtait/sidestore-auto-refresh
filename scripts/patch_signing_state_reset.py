@@ -606,8 +606,8 @@ enum LCSigningStateResetCopy {
     static func explanation(_ language: V3AppLanguage) -> String {
         pick(language,
              "Embedded SideStore holds an interrupted account or certificate save that it could not verify, so sign-in stays blocked. Resetting the saved signing state signs embedded SideStore out of its Apple ID and clears the interrupted save records and any pending certificate request. Imported certificates and installed apps are kept. Sign in again afterwards.",
-             "内置 SideStore 中有一次被中断、且无法核对的账户或证书保存记录，因此登录一直被阻止。重置已保存的签名状态会让内置 SideStore 退出 Apple ID，并清除中断的保存记录和待处理的证书请求；已导入的证书和已安装的 App 会保留。重置后请重新登录。",
-             "內建 SideStore 中有一次被中斷、且無法核對的帳號或憑證儲存記錄，因此登入一直被阻擋。重設已儲存的簽署狀態會讓內建 SideStore 登出 Apple ID，並清除中斷的儲存記錄與待處理的憑證請求；已匯入的憑證與已安裝的 App 會保留。重設後請重新登入。")
+             "账户或证书保存中断，暂时无法登录。重置会退出 Apple ID，清除中断记录和待处理的证书请求。已导入的证书和已安装的应用会保留。重置后请重新登录。",
+             "帳號或憑證儲存中斷，暫時無法登入。重設會登出 Apple ID，清除中斷記錄和待處理的憑證要求。已匯入的憑證和已安裝的應用程式會保留。重設後請重新登入。")
     }
 
     static func button(_ language: V3AppLanguage) -> String {

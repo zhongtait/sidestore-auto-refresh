@@ -1,0 +1,184 @@
+// Navigation is transient. All refresh attempts still belong to the shared presenter.
+struct LCRefreshRoute {
+    enum Page: Hashable { case schedule, history }
+    let id = UUID()
+    var page: Page = .schedule
+    var app: V3SideStoreApp? = nil
+
+    static func choices(in apps: [V3SideStoreApp]) -> [V3SideStoreApp] {
+        apps.filter { $0.isActive && !$0.isHost && !$0.identifier.isEmpty }
+    }
+
+    // The service may replace its snapshot between opening the tab and tapping.
+    // Never turn a vanished selection into a batch request.
+    func selectedApp(in apps: [V3SideStoreApp]) -> V3SideStoreApp? {
+        guard let app, !app.isHost, !app.identifier.isEmpty,
+              let current = apps.first(where: { $0.identifier == app.identifier }),
+              !current.isHost, current.bundleID == app.bundleID else { return nil }
+        return current
+    }
+}
+
+struct LCLastVerifiedRefresh: View {
+    @Environment(\.locale) private var locale
+    let date: Date?
+
+    var body: some View {
+        if !V3SharedRefreshStore.isAvailable {
+            Text("Not available")
+        } else if let date {
+            let language = V3AppLanguage.resolve(locale.identifier)
+            Text(verbatim: language.lastVerified(LCAppValidity.dateText(date, language: language)))
+        } else {
+            Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui("Last verified refresh: none"))
+        }
+    }
+}
+
+private struct LCRefreshAppMenu: View {
+    @Environment(\.locale) private var locale
+    @ObservedObject var status: V3SideStoreStatusStore
+    @Binding var selection: V3SideStoreApp?
+
+    var body: some View {
+        if status.isStale {
+            Button("Reload Status") { status.reload() }.disabled(status.loading)
+        } else {
+            let apps = LCRefreshRoute.choices(in: status.installedApps)
+            if !apps.isEmpty {
+                Menu {
+                    ForEach(apps) { app in
+                        Button { selection = app } label: {
+                            Text(verbatim: app.name)
+                            Text(verbatim: app.bundleID)
+                        }
+                    }
+                } label: {
+                    Label {
+                        Text(verbatim: V3AppLanguage.resolve(locale.identifier).chooseRefreshApp)
+                    } icon: { Image(systemName: "app.badge") }
+                }
+                .disabled(status.loading)
+                .accessibilityIdentifier("LC_REFRESH_CHOOSE_APP")
+            }
+        }
+    }
+}
+
+// A generic completion or a handoff is never proof of renewal.
+private enum LCRefreshResultStyle {
+    case verified, failure, attention, event
+
+    init(_ result: String?) {
+        switch result {
+        case "verified", "profileOnlyRenewed", "hostProfileAdvanced": self = .verified
+        case "failed", "failure", "host_refresh_failed", "guest_signature_invalid",
+             "configuration_failed", "expired", "bgprocessing_submit_failed", "bgapprefresh_submit_failed":
+            self = .failure
+        case "acknowledgedUnverified", "verificationFailed", "unconfirmed", "mutationUnconfirmed",
+             "installedUnchanged", "missed_window", "host_baseline_unavailable", "host_unverified",
+             "host_verified_batch_unconfirmed", "host_handoff_awaiting_relaunch", "interrupted",
+             "registration_limited": self = .attention
+        default: self = .event
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .verified: return "checkmark.seal.fill"
+        case .failure: return "xmark.circle.fill"
+        case .attention: return "exclamationmark.triangle.fill"
+        case .event: return "clock.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .verified: return .green
+        case .failure: return .red
+        case .attention: return .orange
+        case .event: return .secondary
+        }
+    }
+}
+
+private struct LCRefreshResultIcon: View {
+    let result: String?
+    var body: some View {
+        let style = LCRefreshResultStyle(result)
+        Image(systemName: style.icon)
+            .foregroundColor(style.color)
+            .frame(width: 32, height: 32)
+            .background(Circle().fill(style.color.opacity(0.12)))
+            .accessibilityHidden(true)
+    }
+}
+
+private extension LCEmbeddedSideStoreRefreshView {
+    @ViewBuilder var pagePicker: some View {
+        let picker = Picker("Refresh, Schedule and History", selection: $route.page) {
+            Text("Schedule").tag(LCRefreshRoute.Page.schedule)
+            Text("History").tag(LCRefreshRoute.Page.history)
+        }
+        .labelsHidden()
+        .accessibilityIdentifier("LC_REFRESH_PAGES")
+        if typeSize.isAccessibilitySize {
+            picker.pickerStyle(.menu)
+        } else {
+            picker.pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+        }
+    }
+
+    @ViewBuilder var lastResult: some View {
+        if !activity.running && !sharedStoreUnavailable && route.app == nil,
+           let result = defaults.string(forKey: "liveContainerAutoRefreshLastResult") {
+            HStack(spacing: 12) {
+                LCRefreshResultIcon(result: result)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: language.ui("Last result")).font(.caption).foregroundColor(.secondary)
+                    Text(verbatim: language.ui(LiveContainerRefreshHistoryPresentation.resultKey(result)))
+                        .font(.headline)
+                    if let date = defaults.object(forKey: "liveContainerAutoRefreshLastDate") as? Date {
+                        let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
+                        Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
+                            .font(.subheadline).foregroundColor(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder var refreshAction: some View {
+        if let status = v3Status {
+            V3RefreshAllButton(origin: "refreshManager", route: route)
+                .environmentObject(status)
+                .environmentObject(status.manualRefresh)
+            if route.app == nil && activity.canSelectApp {
+                LCRefreshAppMenu(status: status, selection: $route.app)
+            }
+        } else if route.app == nil {
+            // Programmatic links can be evaluated outside the unified environment.
+            Button(action: notifyManualRefresh) {
+                Label(LocalizedStringKey(activity.running ? "Refresh In Progress" : "Refresh All"),
+                      systemImage: "arrow.clockwise")
+            }
+            .disabled(manualRefreshBlocked)
+        } else {
+            Text("Not Connected").foregroundColor(.secondary)
+        }
+        if route.app != nil {
+            Button { route.app = nil } label: {
+                Text(verbatim: language.ui("Clear Selection"))
+            }
+        }
+    }
+
+    var language: V3AppLanguage { .resolve(dateLocale.identifier) }
+
+    // LC_SCHEDULE_SECTIONS
+}

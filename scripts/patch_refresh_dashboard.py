@@ -12,8 +12,9 @@ import sys
 from textwrap import dedent, indent
 
 
-MARKER = "LC_REFRESH_DASHBOARD_V1"
+MARKER = "LC_REFRESH_DASHBOARD_V2"
 VIEWS = Path("LiveContainerSwiftUI/Views")
+SHARED = VIEWS.parent / "Utilities/Shared.swift"
 SHELL = VIEWS / "V3UnifiedShell.swift"
 APP_LIST = VIEWS / "AppList/LCAppListView.swift"
 REFRESH = VIEWS / "Settings/LCEmbeddedSideStoreRefreshView.swift"
@@ -23,8 +24,10 @@ DASHBOARD = UI / "RefreshDashboard.swift"
 APP_LIBRARY = UI / "AppLibrary.swift"
 GUEST_LIBRARY = UI / "GuestLibrary.swift"
 REFRESH_CONTROLS = UI / "RefreshControls.swift"
+REFRESH_MANAGER = UI / "RefreshManager.swift"
 PROBLEM_CARD = UI / "ProblemCard.swift"
 SETTINGS_HUB = UI / "SettingsHub.swift"
+INTERFACE_COPY = UI / "InterfaceCopy.swift"
 
 
 def unique(text: str, anchor: str) -> int:
@@ -78,10 +81,85 @@ def patch_shell(shell: str, home: str) -> str:
                             .font(.system(size: 48))
                             .foregroundColor(.accentColor)'''
     shell = replace(shell, icon, "                        V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 56)")
+    detail = region(shell, "struct V3SideStoreAppDetail: View {", "struct V3SourcesView: View {")
+    expiration = region(detail, "                    if let expiration = app.expirationDate {",
+                        '                }\n                Section("Actions")')
+    shell = replace(shell, expiration, '''                    if let expiration = LCAppValidity.expiration(of: app, stale: status.isStale) {
+                        Label {
+                            LCAppExpiryInfo(expiration: expiration, language: .resolve(dateLocale.identifier))
+                        } icon: { Image(systemName: "calendar.badge.clock") }
+                    } else if app.isActive {
+                        Label {
+                            Text(verbatim: V3AppLanguage.resolve(dateLocale.identifier).ui("Not available"))
+                        } icon: { Image(systemName: "calendar.badge.clock") }
+                        .foregroundColor(.secondary)
+                    }
+''')
 
     shell = patch_refresh_controls(shell)
     shell = patch_operation_sheet(shell)
-    return patch_sidestore_sections(patch_tabs(shell))
+    shell = patch_sidestore_sections(patch_tabs(shell))
+    return patch_expiry_labels(shell)
+
+
+def patch_expiry_labels(shell: str) -> str:
+    shell = replace(shell, "                        V3LocalizedText(setup.verificationGuidance).font(.footnote)",
+                    '''                        if let help = V3AppLanguage.resolve(dateLocale.identifier).setupHelp(setup.verificationGuidance) {
+                            Text(verbatim: help).font(.footnote)
+                        } else {
+                            V3LocalizedText(setup.verificationGuidance).font(.footnote)
+                        }''')
+    shell = replace(shell, "                    else if let owned = V3SetupConnectionCopy(rawValue: state.detail) {",
+                    '''                    else if let help = V3AppLanguage.resolve(dateLocale.identifier).setupHelp(state.detail) {
+                        Text(verbatim: help)
+                    } else if let owned = V3SetupConnectionCopy(rawValue: state.detail) {''')
+    schedule = region(shell, "    func localizedScheduleState(language: V3AppLanguage)",
+                      "    @Published var verification = V3SetupStepState()")
+    shell = replace(shell, schedule, '''    func localizedScheduleState(language: V3AppLanguage) -> V3SetupStepState {
+        guard schedule.state == "complete" || schedule.detail == "Scheduled refresh disabled" else { return schedule }
+        let detail = schedule.state == "complete"
+            ? language.scheduleDescription(scheduleFrequency, deadline: scheduleDeadline)
+            : language.ui("Scheduled refresh disabled")
+        return V3SetupStepState(state: schedule.state, detail: detail, detailIsOpaque: true)
+    }
+''')
+    # A certificate's lifetime is distinct from the installed app's validity.
+    # Share formatting without substituting certificate dates for app dates.
+    language = 'V3AppLanguage.resolve(dateLocale.identifier)'
+    for value, style, label, method, count in (
+        ("date", "shortened", "Expires %@", "shortExpiry", 1),
+        ("expiry", "omitted", "Expires %@", "shortExpiry", 2),
+        ("date", "shortened", "Last verified %@", "lastVerified", 1),
+    ):
+        date = f'V3Localization.date({value}, date: .abbreviated, time: .{style}, language: {language})'
+        old = f'Text(V3Localization.format("{label}", {date}, language: .resolve(dateLocale.identifier)))'
+        if shell.count(old) != count:
+            raise ValueError(f"Unexpected count for {method}({value})")
+        shell = shell.replace(old, f'Text(verbatim: {language}.{method}(LCAppValidity.dateText({value}, language: {language})))')
+    host = region(shell, '                ForEach(status.installedApps.filter { $0.isHost }) { app in',
+                  '                // V3_PROVISIONING_NEEDS_ATTENTION_V1')
+    shell = replace(shell, host, '''                ForEach(status.installedApps.filter { $0.isHost }) { app in
+                    let language = V3AppLanguage.resolve(dateLocale.identifier)
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: language.hostBadge + " · " + app.name)
+                            V3LocalizedText(app.certificateStatus.capitalized).foregroundColor(.secondary)
+                            if let expiration = LCAppValidity.expiration(of: app, stale: status.isStale) {
+                                LCAppExpiryInfo(expiration: expiration, language: language).font(.footnote)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    } icon: { Image(systemName: "app.badge.fill") }
+                }
+''')
+    return replace(shell, '''                                    HStack(spacing: 4) {
+                                        Text("Expires in")
+                                        Text(expiration, style: .relative)
+                                    }.font(.caption).foregroundColor(.secondary)''',
+                   '''                                    let language = V3AppLanguage.resolve(displayLocale.identifier)
+                                    let validity = LCAppValidity(expiration: expiration, now: timeline.date)
+                                    Text(verbatim: language.remainingTitle + " " + validity.title(language))
+                                        .font(.caption).foregroundColor(.secondary)''')
 
 
 def patch_refresh_controls(shell: str) -> str:
@@ -99,6 +177,10 @@ def patch_refresh_controls(shell: str) -> str:
                       "            message = attempt.terminalMessage\n            verified(skipping: skippedCount)\n")
     dialog = region(original, '        .confirmationDialog("Acknowledge this uncertain attempt?',
                     "        .onChange(of: health)")
+    dialog = replace(dialog, "V3LocalizedText(V3RefreshUncertaintyAcknowledgmentPolicy.blockedMessage)",
+                     "Text(verbatim: language.uncertainHelp)")
+    dialog = replace(dialog, '.confirmationDialog("Acknowledge this uncertain attempt?",',
+                     '.confirmationDialog(Text(verbatim: language.ui("Acknowledge this uncertain attempt?")),')
     check = region(original, '        if defaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID")',
                    "        guard attempt.phase == .idle")
     recovery = region(original, "    private func openFailureRecovery(", "\n}\n")
@@ -120,30 +202,36 @@ def patch_refresh_controls(shell: str) -> str:
     shell = replace(shell, "destination: AnyView(V3RefreshDetailView())",
                     r"destination: AnyView(V3RefreshDetailView().environment(\.v3StatusStore, status))")
 
-    # The detail/context menu still opens the manager with a selected app.
-    shell = replace(shell, '''        Button("Refresh") {
-            sharedModel.selectedTab = .home''', '''        Button(LocalizedStringKey(app.isHost ? "Refresh All" : "Refresh")) {
-            sharedModel.selectedTab = .home''')
-    shell = replace(shell, "        // Missing refresh evidence is not a reason",
-                    "        .disabled(!app.isActive)\n        // Missing refresh evidence is not a reason")
-    selected = region(shell, "struct V3TargetedRefreshSection: View {", "struct V3OperationSheet: View {")
-    action = region(selected, "                // V3_REFRESH_PREREQUISITE_POLICY_V1: targeted refresh",
-                    '                Button("Clear Selection")')
-    fields = region(selected, "    // Custom key with a nil default:", "           let target = status.refreshTarget,")
-    updated = replace(selected, fields + "           let target = status.refreshTarget,", '''    @ObservedObject var status: V3SideStoreStatusStore
-    @ObservedObject var refresh: LCManualRefresh
-    var activity = LCRefreshActivity()
+    # The assistant owns a local route so it cannot inherit an app selection
+    # or history editing state from the tab underneath its sheet.
+    shell = replace(shell, """struct V3RefreshDetailView: View {
     var body: some View {
-        if let target = status.refreshTarget,''')
-    updated = replace(updated, action, '''                Button {
-                    status.manualRefresh.startSelected(target, status: status)
-                } label: {
-                    Label(V3Localization.format("Refresh %@", app.name, language: .resolve(dateLocale.identifier)), systemImage: "arrow.clockwise")
-                }
-                .disabled(!app.isActive || app.isHost || !status.canRefreshSelectedApp ||
-                          !activity.canSelectApp || refresh.attempt.phase != .idle)
-''')
-    return replace(shell, selected, updated)
+        LCEmbeddedSideStoreRefreshView()""", """struct V3RefreshDetailView: View {
+    @State private var route = LCRefreshRoute()
+    var body: some View {
+        LCEmbeddedSideStoreRefreshView(route: $route)""")
+    shell = replace(shell, """    @Published var refreshTarget: String?
+    @Published var refreshPresented = false""", """    @Published var refreshRoute = LCRefreshRoute()
+
+    func openRefresh(on model: SharedModel, page: LCRefreshRoute.Page = .schedule, app: V3SideStoreApp? = nil) {
+        refreshRoute = LCRefreshRoute(page: page, app: app)
+        model.selectedTab = .refresh
+    }""")
+    shell = replace(shell, '''            case "refresh":
+                sharedModel.selectedTab = .home
+                status.refreshPresented = true''', '''            case "refresh":
+                status.openRefresh(on: sharedModel)
+                return''')
+    shell = replace(shell, '''        Button("Refresh") {
+            sharedModel.selectedTab = .home
+            status.refreshTarget = app.isHost ? nil : app.identifier
+            status.refreshPresented = true
+        }''', '''        Button(LocalizedStringKey(app.isHost ? "Refresh All" : "Refresh")) {
+            status.openRefresh(on: sharedModel, app: app.isHost ? nil : app)
+        }
+        .disabled(!app.isActive)''')
+    selected = region(shell, "struct V3TargetedRefreshSection: View {", "struct V3OperationSheet: View {")
+    return replace(shell, selected, "")
 
 
 def patch_operation_sheet(shell: str) -> str:
@@ -180,9 +268,12 @@ def patch_operation_sheet(shell: str) -> str:
         case "pairing": return "Open Pairing File"''')
     sheet = replace(sheet, "                        if let outcome = directRenewalOutcome, !outcome.isVerified {",
                     '''                        if request.operation == "refreshApp", state == "completed" {
-                            V3LocalizedLabel(terminalBackendSettled == true ? selectedResult.title : "Checking result...",
-                                systemImage: verifiedSelection ?
-                                "checkmark.circle.fill" : "exclamationmark.circle")
+                            Label {
+                                Text(verbatim: V3AppLanguage.resolve(displayLocale.identifier).ui(
+                                    terminalBackendSettled == true ? selectedResult.title : "Checking result..."))
+                            } icon: {
+                                Image(systemName: verifiedSelection ? "checkmark.circle.fill" : "exclamationmark.circle")
+                            }
                                 .foregroundColor(verifiedSelection ? .green : .orange)
                         } else if let outcome = directRenewalOutcome, !outcome.isVerified {''')
     settlement = "        switch V3OperationCompletionPolicy.disposition(state: \"completed\","
@@ -252,6 +343,7 @@ def patch_tabs(shell: str) -> str:
                   "        .environmentObject(status)\n        .environment(\\.v3StatusStore, status)")
     shell = replace(shell, "    var body: some View {\n" + tabs, ledger + '''
     @StateObject private var appSearch = SearchContext()
+    @Environment(\\.locale) private var tabLocale
     @State private var showSourcesHint = false
     private var refreshActivity = LCRefreshActivity()
     @AppStorage("LCShowSourcesTab", store: LCUtils.appGroupUserDefault) private var showSources = true
@@ -287,6 +379,7 @@ def patch_tabs(shell: str) -> str:
 
 
 def patch_app_list(view: str) -> str:
+    view = replace(view, '.navigationTitle("My Apps")', '.navigationTitle("Apps")')
     view = replace(view, "class SearchContext: ObservableObject {", '''class SearchContext: ObservableObject {
     @Published var scope = LCAppScope.all
     @Published private(set) var routeID = UUID()
@@ -327,6 +420,11 @@ def patch_app_list(view: str) -> str:
     view = replace(view, collection, "")
     # Keep the original unlock gesture on the footer in strict hiding mode.
     hidden = collection[unique(collection, '                VStack {\n                    if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding")'):]
+    for key, count in (("hiddenApps", 2), ("hideAppTip", 1)):
+        label = f'Text("lc.appList.{key}".loc)'
+        if hidden.count(label) != count:
+            raise ValueError(f"Unexpected number of hidden app labels for {key}")
+        hidden = hidden.replace(label, f'Text(verbatim: displayLanguage.ui("lc.appList.{key}"))')
     footer = region(hidden, "                    let appCount = ", "                }.animation(searchContext.isTyping")
     hidden = replace(hidden, footer, '''                    if searchContext.debouncedQuery.isEmpty &&
                         (filteredApps.isEmpty || LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding")) {
@@ -373,10 +471,9 @@ def patch_sidestore_sections(shell: str) -> str:
         diagnostics='        Section("Diagnostics") {',
         runtime='        Section("Guest Runtime") {',
     )
-    # Pairing is now a single status + import link on the root screen.
+    # Pairing and Connection are adjacent on the Settings root.
     device = sections.pop("device")
-    connection = device[unique(device, '            link("Connection"'):]
-    sections["services"] = '        Section("Device") {\n' + connection + "\n" + sections["services"]
+    unique(device, 'link("Connection", icon: "network") { V3ConnectionView().environmentObject(status) }')
     pages = '''    enum Page { case account, apps, services, diagnostics, runtime }
     let page: Page
 
@@ -385,13 +482,18 @@ def patch_sidestore_sections(shell: str) -> str:
 '''
     for name, section in sections.items():
         # The navigation title already names single-section pages.
-        if name != "services":
-            section = '        Section {' + section[section.index("\n"):]
+        section = '        Section {' + section[section.index("\n"):]
         pages += f"        case .{name}:\n" + indent(section, "    ") + "\n"
     return replace(shell, owner, replace(owner, body, pages + "        }\n    }\n"))
 
 
 def patch_settings(settings: str, home: str) -> str:
+    # Full reset deletes the local database and Apps directory as well. Keep
+    # its confirmation separate from the JIT-less certificate removal dialog.
+    helper = "    @StateObject private var certificateRemoveAlert = YesNoHelper()"
+    settings = replace(settings, helper, helper + "\n    @StateObject private var fullResetAlert = YesNoHelper()")
+    guard = "    func nukeSideStore() async {\n        guard let doRemove = await certificateRemoveAlert.open(), doRemove else {"
+    settings = replace(settings, guard, guard.replace("certificateRemoveAlert", "fullResetAlert"))
     settings = replace(settings, "    init() {\n        _certificateDataFound", '''    @Binding private var showSources: Bool
 
     init(showSources: Binding<Bool>) {
@@ -426,45 +528,61 @@ def patch_settings(settings: str, home: str) -> str:
                                        "                    } header: {"),
         "APPEARANCE": native["appearance"] + "\n" + native["controls"],
         "DATA_MANAGEMENT": native["storage"] + "\n" + native["notifications"],
-        "RUNTIME": native["runtime"] + "\n" + native["behavior"],
+        "RUNTIME": native["runtime"],
+        "BEHAVIOR": native["behavior"],
         "ABOUT": build + "\n" + native["about"],
         "DEVELOPER_SETTINGS": native["developer"],
     }
     for name, content in blocks.items():
         hub = replace(hub, f"        // LC_{name}", indent(dedent(content.rstrip()), "        "))
-    return replace(settings, original, f"                // {MARKER}\n                settingsHub\n") + "\n" + hub
+    hub = replace(hub, '''                Button {
+                    Task { await nukeSideStore() }
+                } label: {
+                    Text("Nuke SideStore")
+                }''', '''                Button(role: .destructive) {
+                    Task { await nukeSideStore() }
+                } label: {
+                    Text("Nuke SideStore")
+                }
+                .alert(Text("Nuke SideStore"), isPresented: $fullResetAlert.show) {
+                    Button(role: .destructive) {
+                        fullResetAlert.close(result: true)
+                    } label: { Text("Nuke SideStore") }
+                    Button("lc.common.cancel".loc, role: .cancel) {
+                        fullResetAlert.close(result: false)
+                    }
+                } message: {
+                    Text(verbatim: displayLanguage.fullResetWarning)
+                }''')
+    # Preserve the upstream controls, translating only their labels and footers.
+    for key in ("jitlessDiagnose", "dynamicColors.desc", "FrameIcon", "FrameIconDesc", "multiLC",
+                "multiLCDesc", "multitaskDesc", "jitEnabler", "JitDesc", "silentSwitchApp",
+                "silentSwitchAppDesc", "silentOpenWebPage", "silentOpenWebPageDesc", "strictHidingDesc",
+                "dontSign", "dontSignDesc"):
+        old = f'Text("lc.settings.{key}".loc)'
+        if hub.count(old) != (2 if key == "jitlessDiagnose" else 1):
+            raise ValueError(f"Unexpected number of Settings labels for {key}")
+        hub = hub.replace(old, f'Text(verbatim: displayLanguage.ui("lc.settings.{key}"))')
+    hub = replace(hub, 'Picker("Default Launch Screen", selection: $launchTab)',
+                  'Picker(selection: $launchTab)')
+    hub = replace(hub, 'V3LocalizedText(tab.displayName).tag(tab)\n                }\n            }',
+                  '''Text(verbatim: displayLanguage.ui(tab == .apps ? "Apps" : tab.displayName)).tag(tab)
+                }
+            } label: { Text(verbatim: displayLanguage.ui("Default Launch Screen")) }''')
+    hub = replace(hub, 'Toggle("Start Collapsed", isOn: $returnStartsCollapsed)',
+                  'Toggle(isOn: $returnStartsCollapsed) { Text(verbatim: displayLanguage.ui("Start Collapsed")) }')
+    hub = replace(hub, 'Text("Guest Controls")', 'Text(verbatim: displayLanguage.ui("Guest Controls"))')
+    help_text = region(hub, 'Text("Start Collapsed shows an edge tab', '\n        }\n    }\n\n    @ViewBuilder var runtime:')
+    hub = replace(hub, help_text, 'Text(verbatim: displayLanguage.returnHelp)')
+    return (replace(settings, original, f"                // {MARKER}\n                settingsHub\n")
+            + "\n" + hub + "\n" + INTERFACE_COPY.read_text(encoding="utf-8"))
 
 
-REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V1
+REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V2
             Section {
-                if !activity.running, let result = defaults.string(forKey: "liveContainerAutoRefreshLastResult") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Last result").font(.caption).foregroundColor(.secondary)
-                        V3LocalizedText(LiveContainerRefreshHistoryPresentation.resultKey(result))
-                            .font(.headline)
-                        if let date = defaults.object(forKey: "liveContainerAutoRefreshLastDate") as? Date {
-                            let language = V3AppLanguage.resolve(dateLocale.identifier)
-                            let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
-                            Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
-                                .font(.subheadline).foregroundColor(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .accessibilityElement(children: .combine)
-                }
-                if let status = v3Status {
-                    V3RefreshAllButton(origin: "refreshManager")
-                        .environmentObject(status)
-                        .environmentObject(status.manualRefresh)
-                } else {
-                    // Programmatic links can be evaluated outside the unified environment.
-                    Button(action: notifyManualRefresh) {
-                        Label(LocalizedStringKey(activity.running ? "Refresh In Progress" : "Refresh All"),
-                              systemImage: "arrow.clockwise")
-                    }
-                    .disabled(manualRefreshBlocked)
-                }
-                if !activity.running && !lastError.isEmpty && (v3Status?.manualRefresh.attempt.phase ?? .idle) == .idle {
+                lastResult
+                refreshAction
+                if route.app == nil && !activity.running && !lastError.isEmpty && (v3Status?.manualRefresh.attempt.phase ?? .idle) == .idle {
                     DisclosureGroup {
                         Text(verbatim: lastError).font(.caption2).textSelection(.enabled)
 $copy
@@ -474,12 +592,27 @@ $copy
                     }
                 }
                 if v3Status == nil && !uncertainMutation.isEmpty {
-                    V3LocalizedText(V3RefreshUncertaintyAcknowledgmentPolicy.blockedMessage)
+                    Text(verbatim: language.uncertainHelp)
                         .font(.footnote).foregroundColor(.orange)
                 }
             }
+            pagePicker
+            if route.page == .history {
+                historySection
+            } else {
+                scheduleSections
+            }
+''')
+
+
+SCHEDULE_SECTIONS = Template(r'''    @ViewBuilder var scheduleSections: some View {
+        Group {
             Section {
 $toggle
+                if route.app != nil && !sharedStoreUnavailable {
+                    Text(verbatim: V3AppLanguage.resolve(dateLocale.identifier).scheduleScope)
+                        .font(.footnote).foregroundColor(.secondary)
+                }
                 if enabled && !sharedStoreUnavailable {
 $controls
                 }
@@ -487,19 +620,17 @@ $controls
                 if !sharedStoreUnavailable {
                     VStack(alignment: .leading, spacing: 4) {
                         if healthState == "REFRESH_UNCONFIRMED" {
-                            Text("Renewal not confirmed")
-                        } else if healthState != "UNKNOWN" && healthState != "REFRESH_IN_PROGRESS" {
-                            V3LocalizedText("Refresh: \(healthState.replacingOccurrences(of: "_", with: " ").capitalized)")
+                            Text(verbatim: language.ui("Renewal not confirmed")).foregroundColor(.orange)
                         }
                         if enabled {
-$protection
-$notice
+                            if frequency != "interval" { Text(verbatim: language.scheduleHint) }
+                            Text(verbatim: language.backgroundHint)
                         }
                     }
                 }
             }
             Section {
-                if enabled && !sharedStoreUnavailable && frequency != "interval" {
+                if enabled && !sharedStoreUnavailable {
                     LCScheduleDiagnostics().id("\(frequency):\(weekday):\(minutes)")
                 }
                 DisclosureGroup {
@@ -508,62 +639,100 @@ $warnings
                     Label("Notifications", systemImage: "bell.badge")
                 }
             }
-''')
+        }
+    }''')
 
 
 def patch_refresh(view: str) -> str:
     view = replace(view, '    @Environment(\\.v3StatusStore) private var v3Status',
                    '    @Environment(\\.v3StatusStore) private var v3Status\n    private var activity = LCRefreshActivity()')
-    view = replace(view, "            V3TargetedRefreshSection()", '''            if let status = v3Status {
-                V3TargetedRefreshSection(status: status, refresh: status.manualRefresh)
-            }''')
+    view = replace(view, "            V3TargetedRefreshSection()\n", "")
+    view = replace(view, "struct LCEmbeddedSideStoreRefreshView: View {", r"""struct LCEmbeddedSideStoreRefreshView: View {
+    @Binding var route: LCRefreshRoute
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(route: Binding<LCRefreshRoute>) {
+        _route = route
+    }
+""")
+    view = replace(view, '        .navigationTitle("SideStore refresh")', r'''        .navigationTitle("Refresh")
+        .onChange(of: route.page) { _ in
+            isSelectingHistory = false
+            selectedHistoryIDs.removeAll()
+            showClearHistoryConfirmation = false
+        }''')
     view = replace(view, "    private var manualRefreshBlocked: Bool {", '''    private var manualRefreshBlocked: Bool {
-        if activity.running || activity.uncertain { return true }''')
+        if route.app != nil || activity.running || activity.uncertain { return true }''')
     old = region(view, '            Section("Status") {', "            historySection\n")
-    strategy = region(old, "                let strategy =", '                V3LocalizedText("Refresh: ')
-    notice = region(old, '                Text("Background execution', "                if !lastError.isEmpty")
     copy = region(old, "                    // LC_LAUNCH_REFRESH_POLICY_V4: do not attach",
                   "                }\n                if !uncertainMutation.isEmpty")
     gate = "                // V3_REFRESH_PREREQUISITE_POLICY_V1: manual refresh"
     toggle = region(old, '                Toggle("Scheduled refresh"', gate)
-    controls = region(old, '                Picker("Frequency"', '            }\n            Section("Warnings")')
+    controls = region(old, '                Picker("Frequency"',
+                      '                if frequency != "interval" {\n                    let language =')
+    controls = replace(controls, 'DatePicker("Target time (local)", selection: time, displayedComponents: .hourAndMinute).disabled(!enabled)',
+                       '''DatePicker(selection: time, displayedComponents: .hourAndMinute) {
+                        Text(verbatim: language.ui("Target time (local)"))
+                    }''')
+    weekly = "A weekly schedule can be too late for free-account signing. Prefer daily refresh."
+    controls = replace(controls, f'Text("{weekly}")', f'Text(verbatim: language.ui("{weekly}"))')
     warnings = region(old, '                Button("Allow refresh notifications")',
                       '            }\n            if let result = defaults.string')
-    new = REFRESH_SECTIONS.substitute(
-        copy=indent(copy.rstrip(), "    "), toggle=toggle.rstrip(),
+    warning = ("Warnings require permission. A deadline warning asks you to check an unconfirmed refresh; "
+               "it cannot diagnose a task that never ran.")
+    warnings = replace(warnings, f'Text("{warning}")', f'Text(verbatim: language.ui("{warning}"))')
+    warnings = replace(warnings, 'Button("Enable optional deadline alarm")',
+                       'Button(language.ui("Enable optional deadline alarm"))')
+    schedule = SCHEDULE_SECTIONS.substitute(
+        toggle=toggle.rstrip(),
         controls=indent(controls.rstrip(), "    "), warnings=indent(warnings.rstrip(), "    "),
-        protection=indent(strategy.rstrip(), "            "), notice=indent(notice.rstrip(), "            "),
     )
-    view = replace(view, old, new)
+    manager = replace(REFRESH_MANAGER.read_text(encoding="utf-8"), "    // LC_SCHEDULE_SECTIONS", schedule)
+    view = replace(view, old + "            historySection\n",
+                   REFRESH_SECTIONS.substitute(copy=indent(copy.rstrip(), "    "))) + "\n" + manager
+    view = replace(view, "                    .accessibilityHidden(true)\n            }\n            VStack(alignment: .leading, spacing: 2) {",
+                   '''                    .accessibilityHidden(true)
+            } else {
+                LCRefreshResultIcon(result: entry.values["result"])
+            }
+            VStack(alignment: .leading, spacing: 2) {''')
     view = replace(view, '                    Text(V3Localization.date(date, date: .abbreviated, time: .shortened, language: .resolve(dateLocale.identifier)))',
                    '''                    let language = V3AppLanguage.resolve(dateLocale.identifier)
                     let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
                     Text(verbatim: entry.values["result"] == "missed_window" ? language.deadlineChecked(time) : time)''')
-    view = replace(view, '                    V3LocalizedText(detail).font(.caption2).foregroundColor(.secondary)',
-                   '''                    let language = V3AppLanguage.resolve(dateLocale.identifier)
-                    let summary = language.missedWindowSummary(entry.values["in_window_callback"])
-                        ?? LCProblemCardText.summary(detail, language: language)
-                    Text(verbatim: summary)
-                        .font(.caption2).foregroundColor(.secondary).lineLimit(2)''')
+    footer = ("Swipe right to reveal Delete, or use Select to delete several entries. "
+              "Deleting history does not change refresh status or scheduled tasks.")
+    view = replace(view, f'Text("{footer}")', f'if !history.isEmpty {{ Text(verbatim: language.ui("{footer}")) }}')
+    detail = region(view, '                if let detail = entry.values["detail"], !detail.isEmpty {',
+                    '            }\n            .frame(maxWidth: .infinity, alignment: .leading)')
+    view = replace(view, detail, r'''                if let summary = LCProblemCardText.historySummary(entry.values, language: language) {
+                    Text(verbatim: summary).font(.footnote).foregroundColor(.secondary)
+                }
+                if !isSelectingHistory, let details = LCProblemCardText.historyDetails(entry.values) {
+                    LCDiagnosticDisclosure(details: details)
+                }
+''')
     return replace(view, '''                HStack(spacing: 4) {
                     V3LocalizedText(LiveContainerRefreshHistoryPresentation.sourceKey(entry.values["source"]))
                     Text(verbatim: "-")
                     V3LocalizedText(LiveContainerRefreshHistoryPresentation.resultKey(entry.values["result"]))
-                }''', '''                V3LocalizedText(LiveContainerRefreshHistoryPresentation.resultKey(entry.values["result"]))
+                }''', '''                Text(verbatim: language.ui(LiveContainerRefreshHistoryPresentation.resultKey(entry.values["result"])))
                     .font(.subheadline.weight(.semibold))
-                V3LocalizedText(LiveContainerRefreshHistoryPresentation.sourceKey(entry.values["source"]))
+                Text(verbatim: language.ui(LiveContainerRefreshHistoryPresentation.sourceKey(entry.values["source"])))
                     .font(.caption).foregroundColor(.secondary)''')
 
 
 def patch_repository(target_dir: Path) -> bool:
-    sources = {path: (target_dir / path).read_text(encoding="utf-8") for path in (SHELL, REFRESH, SETTINGS, APP_LIST)}
-    if any(MARKER in text for text in sources.values()):
-        if all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V1" in sources[SETTINGS]:
+    sources = {path: (target_dir / path).read_text(encoding="utf-8") for path in (SHELL, REFRESH, SETTINGS, APP_LIST, SHARED)}
+    if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
+        if all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V2" in sources[SETTINGS]:
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")
 
     home = region(sources[SHELL], "struct V3HomeServiceHeader: View {", "// V3_UNIFIED_SHELL_V1_END")
     patched = {
+        SHARED: replace(sources[SHARED], "public enum LCTabIdentifier: Hashable {\n    case home",
+                        f"public enum LCTabIdentifier: Hashable {{\n    case refresh // {MARKER}\n    case home"),
         SHELL: patch_shell(sources[SHELL], home),
         APP_LIST: patch_app_list(sources[APP_LIST]),
         REFRESH: patch_refresh(sources[REFRESH]),

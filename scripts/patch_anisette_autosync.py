@@ -320,8 +320,8 @@ LOGIN_SUMMARY_NEW = """    private var providerSelectionSummary: String? {
         }
         if usesRemoteMacAnisetteForSubmit {
             return lcProviderCopy("Normal sign-in uses Remote Mac. To use the server selected in Settings, choose Configured Remote Server under Advanced diagnostics.",
-                                  "常规登录使用 Remote Mac。要使用设置中选择的服务器，请在「高级诊断」中选择「已配置的远程服务器」。",
-                                  "一般登入使用 Remote Mac。若要使用設定中選擇的伺服器，請在「進階診斷」中選擇「已設定的遠端伺服器」。")
+                                  "默认使用 Remote Mac。要使用自己选的服务器，请在「高级诊断」选择「已配置的远程服务器」。",
+                                  "預設使用 Remote Mac。若要使用自行選擇的伺服器，請在「進階診斷」選擇「已設定的遠端伺服器」。")
         }
         return nil
     }"""
@@ -388,7 +388,7 @@ LOGIN_CHOOSER_HELPER_NEW = r'''    // One container avoids separate lazy List ro
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: lcProviderCopy(
                 "Submit tries each selected provider at most once, in the order shown. It stops on success or an account error and pauses for verification.",
-                "提交后将按显示顺序尝试，每个提供程序最多一次。成功或遇到账号错误时停止，需要验证时暂停。",
+                "提交后将按显示顺序尝试，每个提供程序最多一次。成功或遇到账户错误时停止，需要验证时暂停。",
                 "提交後將依顯示順序嘗試，每個提供者最多一次。成功或遇到帳號錯誤時停止，需要驗證時暫停。"))
                 .font(.caption).foregroundColor(.secondary)
             if let notice = ownedODASourceNotice {
@@ -443,9 +443,9 @@ LOGIN_CHOOSER_HELPER_NEW = r'''    // One container avoids separate lazy List ro
             }
             if offeredDiagnosticProviders?.providers.contains(.remoteServer) != true {
                 Text(verbatim: lcProviderCopy(
-                    "Configured Remote Server is not offered for this sign-in. To use it, go back, turn off On-Device Anisette in Settings → Anisette Servers, then reopen Sign In.",
-                    "本次登录未提供「已配置的远程服务器」。若要使用，请返回「设置 → Anisette 服务器」，关闭「设备端 Anisette」，再重新打开登录。",
-                    "本次登入未提供「已設定的遠端伺服器」。若要使用，請返回「設定 → Anisette 伺服器」，關閉「裝置端 Anisette」，再重新開啟登入。"))
+                    "Configured Remote Server is not offered for this sign-in. To use it, go back, turn off On-Device Anisette in Settings → Services → Anisette Servers, then reopen Sign In.",
+                    "要使用远程服务器，请先在「设置 → 服务 → Anisette 服务器」关闭「设备端 Anisette」，再重新打开登录页。",
+                    "若要使用遠端伺服器，請先在「設定 → 服務 → Anisette 伺服器」關閉「裝置端 Anisette」，再重新開啟登入頁面。"))
                     .font(.caption).foregroundColor(.orange)
                     .accessibilityIdentifier("signin.diagnostic.remote-server-unavailable")
             }

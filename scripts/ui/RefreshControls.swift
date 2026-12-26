@@ -120,15 +120,20 @@ struct V3RefreshAllButton: View {
     @State private var uncertaintyNotice = ""
     var installedCount: Int? = nil
     var origin = "home"
+    var route: LCRefreshRoute? = nil
 
     private var language: V3AppLanguage { .resolve(locale.identifier) }
     private var busy: Bool { refresh.isBusy || activity.running }
     private var progress: String? { refresh.progressTitle(activity) }
-    private var canStart: Bool { !busy && (!refresh.isTerminal || activity.uncertain) && status.canRefreshAll }
+    private var canStart: Bool {
+        route?.app == nil && !busy && (!refresh.isTerminal || activity.uncertain) && status.canRefreshAll
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let installedCount {
+            if let route, let selection = route.app {
+                selectedAction(route, selection: selection)
+            } else if let installedCount {
                 if typeSize.isAccessibilitySize || language == .russian {
                     LCAppSectionTitle(title: "Sideloaded", count: installedCount)
                     compactButton
@@ -148,9 +153,14 @@ struct V3RefreshAllButton: View {
                 .disabled(!canStart)
             }
             if activity.health == "HOST_REFRESH_AWAITING_RELAUNCH" && !refresh.isTerminal {
-                Label("Host Refresh Awaiting Relaunch", systemImage: "arrow.clockwise.circle")
+                Label {
+                    Text(verbatim: language.ui("Host Refresh Awaiting Relaunch"))
+                } icon: { Image(systemName: "arrow.clockwise.circle") }
                     .font(.footnote).foregroundColor(.orange)
             } else if !busy {
+                if route?.app != nil && refresh.isTerminal {
+                    Text("Refresh All").font(.caption).foregroundColor(.secondary)
+                }
                 feedback
             }
         }
@@ -158,6 +168,58 @@ struct V3RefreshAllButton: View {
         // LC_UNCERTAINTY_DIALOG
         .onChange(of: busy) { running in
             if running { uncertaintyNotice = "" }
+        }
+    }
+
+    @ViewBuilder private func selectedAction(_ route: LCRefreshRoute, selection: V3SideStoreApp) -> some View {
+        let current = route.selectedApp(in: status.installedApps)
+        let app = current ?? selection
+        HStack(spacing: 12) {
+            if current != nil && !typeSize.isAccessibilitySize {
+                V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 44)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Selected App").font(.caption).foregroundColor(.secondary)
+                Text(verbatim: app.name).font(.headline)
+                Group {
+                    if status.isStale {
+                        Text(verbatim: language.ui("Not available"))
+                    } else if current == nil {
+                        Text("This app is not in SideStore's library.")
+                    } else if !app.isActive {
+                        Text("Inactive")
+                    } else if let date = LCAppValidity.expiration(of: app, stale: status.isStale) {
+                        LCAppExpiryInfo(expiration: date, language: language)
+                    } else {
+                        Text(verbatim: language.ui("Not available"))
+                    }
+                }
+                .font(.footnote).foregroundColor(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        if status.isStale && !busy {
+            Button("Reload Status") { status.reload() }.disabled(status.loading)
+        } else if activity.uncertain || busy {
+            // The acknowledgment dialog only checks the pending run. It never dispatches.
+            if busy { Text("Refresh All").font(.caption).foregroundColor(.secondary) }
+            Button(action: start) { buttonLabel }
+                .disabled(busy || !status.canRefreshAll)
+        } else {
+            Button {
+                guard !status.isStale else { status.reload(); return }
+                guard let target = route.selectedApp(in: status.installedApps),
+                      target.isActive else { return }
+                refresh.startSelected(target.identifier, status: status)
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .accessibilityLabel(Text(verbatim: V3Localization.format("Refresh %@", app.name, language: language)))
+            .buttonStyle(.borderedProminent)
+            .disabled(current?.isActive != true || !status.canRefreshSelectedApp ||
+                      !activity.canSelectApp || refresh.attempt.phase != .idle)
         }
     }
 
@@ -180,7 +242,7 @@ struct V3RefreshAllButton: View {
         HStack(spacing: 6) {
             if busy { ProgressView().controlSize(.small) }
             else { Image(systemName: activity.uncertain ? "exclamationmark.circle" : "arrow.clockwise") }
-            V3LocalizedText(progress ?? (activity.uncertain ? "Renewal not confirmed" : "Refresh All"))
+            Text(verbatim: language.ui(progress ?? (activity.uncertain ? "Renewal not confirmed" : "Refresh All")))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -188,10 +250,12 @@ struct V3RefreshAllButton: View {
 
     @ViewBuilder private var feedback: some View {
         if !uncertaintyNotice.isEmpty {
-            V3LocalizedText(uncertaintyNotice).font(.footnote).foregroundColor(.orange)
+            Text(verbatim: LCProblemCardText.summary(uncertaintyNotice, language: language)).font(.footnote).foregroundColor(.orange)
         }
         if refresh.attempt.phase == .completed && refresh.skipped == 0 {
-            Label("Refresh verified", systemImage: "checkmark.circle.fill")
+            Label {
+                Text(verbatim: language.ui("Refresh verified"))
+            } icon: { Image(systemName: "checkmark.circle.fill") }
                 .font(.subheadline.weight(.semibold)).foregroundColor(.green)
                 .frame(maxWidth: .infinity)
         } else if refresh.isTerminal {
@@ -213,7 +277,7 @@ struct V3RefreshAllButton: View {
                 .buttonStyle(.borderedProminent)
             }
         } else if activity.uncertain {
-            V3LocalizedText(V3RefreshUncertaintyAcknowledgmentPolicy.blockedMessage)
+            Text(verbatim: language.uncertainHelp)
                 .font(.footnote).foregroundColor(.orange)
         }
     }
@@ -225,12 +289,12 @@ struct V3RefreshAllButton: View {
             if let destination = failure.recoveryDestination, let title = failure.recoveryActionTitle {
                 Button(LocalizedStringKey(title)) { openFailureRecovery(destination) }
             }
-            if refresh.canRetry {
+            if route?.app == nil && refresh.canRetry {
                 Button(LocalizedStringKey(failure.retryDisposition == .unknown ?
                     "Retry (retryability unknown)" : "Retry"), action: retry)
                     .disabled(!status.canRefreshAll)
             }
-        } else if refresh.canRetry {
+        } else if route?.app == nil && refresh.canRetry {
             Button("Start Again", action: retry).disabled(!status.canRefreshAll)
         } else {
             Button("Reload Status") { status.reload() }.disabled(status.loading)
@@ -238,14 +302,15 @@ struct V3RefreshAllButton: View {
     }
 
     private func retry() {
-        guard refresh.canRetry, !busy, !activity.uncertain, status.canRefreshAll else { return }
+        guard route?.app == nil, refresh.canRetry, !busy, !activity.uncertain, status.canRefreshAll else { return }
         refresh.acknowledge()
         start()
     }
 
     private func start() {
-        guard canStart else { return }
+        guard canStart || (activity.uncertain && !busy && status.canRefreshAll) else { return }
         // LC_UNCERTAINTY_CHECK
+        guard route?.app == nil else { return }
         refresh.start(status: status, origin: origin)
     }
 

@@ -2,16 +2,67 @@ enum LCProblemCardText {
     // Localize before taking the headline: some translations include the error
     // identifier in their catalog key. Keep the complete diagnostic for copying.
     static func summary(_ message: String, language: V3AppLanguage) -> String {
+        if message == V3RefreshUncertaintyAcknowledgmentPolicy.blockedMessage { return language.uncertainHelp }
+        if language == .simplifiedChinese || language == .traditionalChinese {
+            let hans = language == .simplifiedChinese
+            switch message.components(separatedBy: "\n").first {
+            case "Your device check was acknowledged. No installation was repeated and renewal was not marked verified. Start a separate manual refresh only if needed. Automatic refresh remains paused until a new manual refresh is verified.":
+                return hans ? "已记录核对结果，未重复安装。续签仍未验证，手动刷新验证成功后才会恢复自动刷新。"
+                    : "已記錄核對結果，未重複安裝。續簽仍未驗證，手動重新整理驗證成功後才會恢復自動重新整理。"
+            case "The attempt or operation ownership changed. Nothing was cleared. Reload status before continuing.":
+                return hans ? "任务已变化，未清除记录。请重新加载状态。" : "工作已變更，未清除記錄。請重新載入狀態。"
+            case V3RefreshRenewalOutcome.installedUnchanged.message:
+                return hans ? "已安装，但部分应用的到期时间未延长。导入的描述文件可能需要签发方续期。"
+                    : "已安裝，但部分應用程式的到期時間未延長。匯入的描述檔可能需要簽發者續期。"
+            case V3RefreshRenewalOutcome.acknowledgedUnverified.message, V3RefreshRenewalOutcome.verificationFailed.message:
+                return hans ? "已安装，但无法验证续签。请核对到期时间，系统不会自动重试。"
+                    : "已安裝，但無法驗證續簽。請核對到期時間，系統不會自動重試。"
+            case V3RefreshRenewalOutcome.mutationUnconfirmed.message, V3RefreshRenewalOutcome.unconfirmed.message:
+                return hans ? "无法确认安装结果。请先检查设备，系统不会自动重试。"
+                    : "無法確認安裝結果。請先檢查裝置，系統不會自動重試。"
+            default: break
+            }
+        }
         let localized = V3Localization.prose(message, language: language)
-        return localized.components(separatedBy: "\n").first ?? localized
+        let headline = localized.components(separatedBy: "\n").first ?? localized
+        let unavailable = "Some details are unavailable in the selected language."
+        return headline == V3Localization.string(unavailable, language: language) ? language.ui(unavailable) : headline
+    }
+
+    static func historySummary(_ values: [String: String], language: V3AppLanguage) -> String? {
+        if let window = language.missedWindowSummary(values["in_window_callback"]) { return window }
+        guard let detail = values["detail"], !detail.isEmpty else { return nil }
+        switch values["result"] {
+        case "verified", "profileOnlyRenewed", "hostProfileAdvanced":
+            // A verified attempt can still have skipped running apps.
+            let prefix = "Profile renewal was verified for the attempted targets; "
+            for line in detail.split(separator: "\n") where line.hasPrefix(prefix) {
+                if let count = Int(line.dropFirst(prefix.count).prefix(while: { $0.isNumber })), count > 0 {
+                    return language.skippedRefresh(count)
+                }
+            }
+            return nil
+        case "coalesced", "user_acknowledged_uncertainty": return nil
+        default:
+            let text = summary(detail, language: language)
+            return text == language.ui("Some details are unavailable in the selected language.") ? nil : text
+        }
+    }
+
+    static func historyDetails(_ values: [String: String]) -> String? {
+        let callback = values["post_check_callback"].map { "post_check_callback=" + $0 }
+        let details = [values["detail"], values["technical"], callback].compactMap { $0 }
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        return details.isEmpty ? nil : details
     }
 }
 
 struct LCDiagnosticDisclosure: View {
+    @Environment(\.locale) private var locale
     let details: String
     @State private var copied = false
     var body: some View {
-        DisclosureGroup("Technical details") {
+        DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: details).font(.caption2).textSelection(.enabled)
                     .environment(\.layoutDirection, .leftToRight)
@@ -22,6 +73,8 @@ struct LCDiagnosticDisclosure: View {
                 .buttonStyle(.borderless)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui("Technical details"))
         }
         .font(.caption).foregroundColor(.secondary)
         .onChange(of: details) { _ in copied = false }

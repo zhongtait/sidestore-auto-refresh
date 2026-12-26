@@ -39,15 +39,30 @@ struct LCAppSectionTitle: View {
     }
 }
 
-private enum LCAppValidity: Equatable {
+enum LCAppValidity: Equatable {
     case inactive, unknown, expired, remaining(TimeInterval)
+
+    static func expiration(of app: V3SideStoreApp, stale: Bool) -> Date? {
+        guard !stale, app.isActive, let date = app.expirationDate,
+              date.timeIntervalSinceReferenceDate.isFinite, date > .distantPast, date < .distantFuture else { return nil }
+        return date
+    }
 
     init(_ app: V3SideStoreApp, now: Date, stale: Bool) {
         guard app.isActive else { self = .inactive; return }
-        guard !stale, let date = app.expirationDate, date != .distantPast,
-              date.timeIntervalSinceReferenceDate.isFinite else { self = .unknown; return }
-        let seconds = date.timeIntervalSince(now)
+        guard let date = Self.expiration(of: app, stale: stale) else { self = .unknown; return }
+        self.init(expiration: date, now: now)
+    }
+
+    init(expiration: Date, now: Date) {
+        // App IDs can supply a date without going through expiration(of:stale:).
+        guard expiration > .distantPast, expiration < .distantFuture else { self = .unknown; return }
+        let seconds = expiration.timeIntervalSince(now)
         self = seconds > 0 ? .remaining(seconds) : .expired
+    }
+
+    static func dateText(_ date: Date, language: V3AppLanguage) -> String {
+        V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
     }
 
     var urgent: Bool {
@@ -61,29 +76,75 @@ private enum LCAppValidity: Equatable {
         case .unknown: return V3Localization.string("Unknown", language: language)
         case .expired: return V3Localization.string("Expired", language: language)
         case .remaining(let seconds):
+            // Show completed units only. Even 24 h + 1 s must not look like two days.
+            if seconds < 60 {
+                switch language {
+                case .simplifiedChinese: return "不足 1 分钟"
+                case .traditionalChinese: return "不到 1 分鐘"
+                case .english: return "< 1 min"
+                case .hebrew: return "פחות מדקה"
+                case .russian: return "Меньше минуты"
+                }
+            }
+            let minutes = Int(seconds / 60)
+            if language == .simplifiedChinese || language == .traditionalChinese {
+                let hour = language == .simplifiedChinese ? "小时" : "小時"
+                let minute = language == .simplifiedChinese ? "分钟" : "分鐘"
+                let days = minutes / 1440, hours = minutes / 60 % 24, rest = minutes % 60
+                if days > 0 {
+                    return "\(days) 天" + (hours > 0 ? " \(hours) \(hour)" : "")
+                }
+                if hours > 0 {
+                    return "\(hours) \(hour)" + (rest > 0 ? " \(rest) \(minute)" : "")
+                }
+                return "\(rest) \(minute)"
+            }
             let formatter = DateComponentsFormatter()
             var calendar = Calendar(identifier: .gregorian)
             calendar.locale = Locale(identifier: language.rawValue)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
             formatter.calendar = calendar
             formatter.unitsStyle = .short
-            let unit: TimeInterval
-            if seconds >= 86400 {
-                formatter.allowedUnits = .day
-                unit = 86400
-            } else if seconds >= 3600 {
-                formatter.allowedUnits = .hour
-                unit = 3600
-            } else {
-                formatter.allowedUnits = .minute
-                unit = 60
-            }
-            return formatter.string(from: ceil(seconds / unit) * unit)
+            formatter.zeroFormattingBehavior = .dropAll
+            formatter.allowedUnits = minutes >= 1440 ? [.day, .hour] : [.hour, .minute]
+            let wholeMinutes = minutes >= 1440 ? (minutes / 60) * 60 : minutes
+            return formatter.string(from: TimeInterval(wholeMinutes * 60))
                 ?? V3Localization.string("Unknown", language: language)
         }
     }
 }
 
+// Used by both app details and the single-app refresh confirmation.
+struct LCAppExpiryInfo: View {
+    @EnvironmentObject private var status: V3SideStoreStatusStore
+    let expiration: Date
+    let language: V3AppLanguage
+
+    var body: some View {
+        TimelineView(.everyMinute) { tick in
+            if status.isStale {
+                Text(verbatim: language.ui("Not available")).foregroundColor(.secondary)
+            } else {
+                let validity = LCAppValidity(expiration: expiration, now: max(tick.date, Date()))
+                VStack(alignment: .leading, spacing: 3) {
+                    if case .remaining = validity {
+                        Text(verbatim: language.remainingTitle + " " + validity.title(language))
+                            .foregroundColor(validity.urgent ? .orange : .primary)
+                    } else {
+                        Text(verbatim: validity.title(language)).foregroundColor(.red)
+                    }
+                    Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language)))
+                        .foregroundColor(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
 struct V3InstalledAppsSection: View {
+    @Environment(\.locale) private var locale
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
     var activity = LCRefreshActivity()
@@ -93,25 +154,27 @@ struct V3InstalledAppsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             V3RefreshAllButton(installedCount: apps.count)
-            if status.isStale && !activity.running && !refresh.isBusy {
-                if status.loading {
-                    ProgressView("Loading apps...")
-                } else {
-                    Button { status.reload() } label: {
-                        Label("Reconnect to SideStore", systemImage: "arrow.clockwise")
-                    }
-                }
-            } else if apps.isEmpty && !searching {
-                Text("No sideloaded apps").font(.subheadline).foregroundColor(.secondary)
-            }
             TimelineView(.everyMinute) { context in
+                if status.isStale && !activity.running && !refresh.isBusy {
+                    if status.loading {
+                        ProgressView("Loading apps...")
+                    } else {
+                        Button { status.reload() } label: {
+                            Label("Reconnect to SideStore", systemImage: "arrow.clockwise")
+                        }
+                    }
+                } else if apps.isEmpty && !searching {
+                    Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui("No sideloaded apps"))
+                        .font(.subheadline).foregroundColor(.secondary)
+                }
                 // The first tick can be the start of this minute, before the snapshot.
                 let now = max(context.date, Date())
                 let progress = refresh.progressTitle(activity)
                 LazyVStack(spacing: 10) {
                     ForEach(apps) { app in
                         LCSideloadedCard(app: app, validity: LCAppValidity(app, now: now, stale: status.isStale),
-                            enabled: activity.canSelectApp && refresh.attempt.phase == .idle && status.canRefreshSelectedApp,
+                            enabled: !status.isStale && activity.canSelectApp &&
+                                refresh.attempt.phase == .idle && status.canRefreshSelectedApp,
                             progress: progress)
                     }
                 }
@@ -133,7 +196,7 @@ private struct LCSideloadedCard: View {
     let progress: String?
 
     private var language: V3AppLanguage { .resolve(locale.identifier) }
-    private var stacked: Bool { typeSize >= .xxLarge }
+    private var stacked: Bool { typeSize >= .xLarge }
     private var tint: Color {
         switch validity {
         case .inactive, .unknown: return .gray
@@ -158,21 +221,23 @@ private struct LCSideloadedCard: View {
             parts.append(app.version.hasPrefix("v") ? app.version : "v" + app.version)
         }
         if let date = app.expirationDate, validity != .unknown, validity != .inactive {
-            let format = DateFormatter()
-            format.locale = Locale(identifier: language.rawValue)
-            let sameYear = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
-            format.setLocalizedDateFormatFromTemplate(sameYear ? (validity.urgent ? "MMMdjm" : "MMMd") : "yMMMd")
-            parts.append(language.shortExpiry(format.string(from: date)))
+            parts.append(language.shortExpiry(LCAppValidity.dateText(date, language: language)))
         }
         return parts.joined(separator: " \u{b7} ")
     }
 
     var body: some View {
         Group {
-            if stacked {
-                VStack(alignment: .leading, spacing: 8) { details; countdown }
+            if #available(iOS 16, *), !stacked {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        details.frame(minWidth: 165, idealWidth: 185, maxWidth: .infinity, alignment: .leading)
+                        countdown.fixedSize(horizontal: true, vertical: false)
+                    }
+                    verticalCard
+                }
             } else {
-                HStack(spacing: 8) { details; countdown }
+                verticalCard
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 13)
@@ -182,6 +247,10 @@ private struct LCSideloadedCard: View {
             Button("Refresh All") { requestRefresh(confirmed: true) }
             Button("Cancel", role: .cancel) {}
         } message: { Text(verbatim: language.hostRefreshScope) }
+    }
+
+    private var verticalCard: some View {
+        VStack(alignment: .leading, spacing: 8) { details; countdown }
     }
 
     private var details: some View {
@@ -241,9 +310,10 @@ private struct LCSideloadedCard: View {
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .frame(minWidth: 80, minHeight: 32)
+            .frame(minWidth: 80, minHeight: 34)
             .foregroundColor(actionable ? .white : .primary)
-            .background(Capsule().fill(actionable ? tint : cardColor.opacity(0.16)))
+            .background(RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .fill(actionable ? tint : cardColor.opacity(0.16)))
         }
         .frame(minHeight: 44).contentShape(Rectangle())
         if actionable {
@@ -258,6 +328,7 @@ private struct LCSideloadedCard: View {
 
     private func requestRefresh(confirmed: Bool) {
         guard enabled else { return }
+        guard !status.isStale else { status.reload(); return }
         switch LCAppRefreshTarget.resolve(app, in: status.installedApps, stale: status.isStale, confirmed: confirmed) {
         case .selected(let identifier): refresh.startSelected(identifier, status: status)
         case .confirmAll: confirmAll = true
