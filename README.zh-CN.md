@@ -57,7 +57,7 @@ GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已�
 
 ### 登录并续签
 
-认证使用外部 Mac anisette 服务 `mac-ani.jkcoxson.com`，并在 Keychain 中保留其身份信息。这涉及对第三方的网络与隐私信任，并非完全本地认证。登录前请评估这项依赖，不要公开服务提供方的身份数据。
+常规手动登录使用外部 Mac Anisette 服务 `mac-ani.jkcoxson.com`，并在 Keychain 中保留其身份信息。在登录的「高级诊断」中选择「已配置的远程服务器」才会使用设置中选定的服务器。请只使用你信任的服务，不要公开服务提供方的身份数据。
 
 1. 连接 Wi-Fi 并按上文选定的方式建立隧道后，在应用中打开 **Settings → Account and Signing → Sign In / Authenticate**。
 2. 打开 **Refresh**，先执行一次手动续签。
@@ -88,6 +88,16 @@ GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已�
 - 自动续签未运行时，先测试手动续签，并检查 iOS 后台 App 刷新设置。
 
 在 [Issues](https://github.com/NRG-Wardog/sidestore-auto-refresh/issues) 中提供构建版本、设备型号与 iOS 版本、失败操作及已脱敏的简短错误。不要包含配对记录、凭据、私钥或未脱敏的设备日志。
+
+### 远程登录在第一步返回 `-29004`
+
+如果诊断显示 `phase=init`、`state=rejected`、`effective_ec=-29004`，Apple 已拒绝初始登录请求。HTTP 200 仅表示收到了响应。若同时有 `generation_blob_input=absent` 和 `generation_blob_output=generated`，这次已经生成了新的 `adi.pb`。先保留账号、证书、配对和现有缓存。
+
+在「已配置的远程服务器」登录中，Client Info 来自 Anisette，登录 User-Agent 来自 SideSign 的 `grandSlam.userAgent`。诊断中的 `knownFamilyAgreement` 只表示类别相符。可按以下步骤核对这两个设置，无法据此确定 Apple 拒绝的具体原因。
+
+1. 在 **设置 → Anisette 服务器** 关闭设备端 Anisette 和离线模式，选择你信任的服务器。进入 **客户端配置**，点 **从所选服务器获取**。核对 Client Info 和 User-Agent 后保存。User-Agent 留空会保留原设置。
+2. 先记下原登录 User-Agent。两者不同时，可点 **将已保存的 User-Agent 用于登录** 并确认。此设置在不同服务器间共用。旧版可在 **设置 → SideSign 配置** 中仅修改 `grandSlam` 下的 `userAgent`，保存后重新打开核对。保留 `appleAuth` 和 `developerServices` 的原值。
+3. 在 **账户与签名 → 登录 → 高级诊断** 中只选 **已配置的远程服务器**，手动试一次。若仍失败，请在 **SideSign 配置** 中恢复记录的原值。不要反复提交或重置，也不要公开完整配置。
 
 <a id="build-it-yourself"></a>
 ## 开发

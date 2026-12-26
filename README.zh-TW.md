@@ -49,7 +49,7 @@ GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解�
 
 ### 登入並重新簽署
 
-驗證使用外部 Mac anisette 服務 `mac-ani.jkcoxson.com`，並在 Keychain 中保留其身分資訊。這涉及對第三方的網路與隱私信任，並非完全本機驗證。登入前請評估這項相依性，不要公開服務提供者的身分資料。
+一般手動登入使用外部 Mac Anisette 服務 `mac-ani.jkcoxson.com`，並在 Keychain 中保留其身分資訊。在登入的「進階診斷」中選擇「已設定的遠端伺服器」才會使用設定中選定的伺服器。請只使用你信任的服務，不要公開服務提供者的身分資料。
 
 1. 連接 Wi-Fi 和 LocalDevVPN 後，在 App 中開啟 **Settings → Account and Signing → Sign In / Authenticate**。
 2. 開啟 **Refresh**，先執行一次手動重新簽署。
@@ -80,6 +80,16 @@ GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解�
 - 自動重新簽署未執行時，先測試手動重新簽署，並檢查 iOS 背景 App 重新整理設定。
 
 在 [Issues](https://github.com/NRG-Wardog/sidestore-auto-refresh/issues) 中提供建置版本、裝置型號與 iOS 版本、失敗操作及已移除私人資料的簡短錯誤。不要包含配對記錄、憑證、私密金鑰或未移除私人資料的裝置記錄。
+
+### 遠端登入在第一步傳回 `-29004`
+
+若診斷顯示 `phase=init`、`state=rejected`、`effective_ec=-29004`，Apple 已拒絕初始登入要求。HTTP 200 只表示收到了回應。若同時有 `generation_blob_input=absent` 和 `generation_blob_output=generated`，這次已產生新的 `adi.pb`。請先保留帳號、憑證、配對和現有快取。
+
+使用「已設定的遠端伺服器」登入時，Client Info 來自 Anisette，登入 User-Agent 來自 SideSign 的 `grandSlam.userAgent`。診斷中的 `knownFamilyAgreement` 只表示類別相符。以下步驟可協助核對設定，無法確定 Apple 拒絕的原因。
+
+1. 在 **設定 → Anisette 伺服器** 關閉裝置端 Anisette 和離線模式，選擇你信任的伺服器。進入 **用戶端設定**，點選 **從所選伺服器取得**。核對 Client Info 和 User-Agent 後儲存。User-Agent 留空會保留原設定。
+2. 先記下原本的登入 User-Agent。若兩者不同，可點選 **將已儲存的 User-Agent 用於登入** 並確認。此設定在不同伺服器間共用。舊版可在 **設定 → SideSign 設定** 中只修改 `grandSlam` 下的 `userAgent`，儲存後重新開啟核對。保留 `appleAuth` 和 `developerServices` 的原值。
+3. 在 **帳號與簽署 → 登入 → 進階診斷** 中只選 **已設定的遠端伺服器**，手動試一次。若仍失敗，請在 **SideSign 設定** 中還原記下的原值。請勿反覆提交或重設，也不要公開完整設定。
 
 <a id="build-it-yourself"></a>
 ## 開發

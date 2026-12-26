@@ -7,6 +7,8 @@ is SideStore dc3f5d7ffc8a21e8ee0fbc1137572e782f0bd223 (official builder
 reads customAnisetteClientInfo/customAnisetteUserAgent before file/default
 values. A one-shot startup request writes those existing preferences inside
 the service process; no changes to the embedded service binary are needed.
+For configured remote sign-in, SideSign 3036cfb7 reads grandSlam.userAgent
+separately. Its optional change uses the existing sidesignGet/Set commands.
 
 Run after patch_signing_state_reset.py, which installs the device-local
 Keychain rewrite and the bounded service-retirement helper.
@@ -18,10 +20,10 @@ import sys
 
 try:
     from ._anisette_client_config_service import HOOK_HELPERS
-    from ._anisette_client_config_ui import ROW_OLD, ROW_NEW, SHELL_INSERT_ANCHOR, SHELL_ADDITIONS
+    from ._anisette_client_config_ui import LOGIN_OLD, LOGIN_NEW, ROW_OLD, ROW_NEW, SHELL_INSERT_ANCHOR, SHELL_ADDITIONS
 except ImportError:
     from _anisette_client_config_service import HOOK_HELPERS
-    from _anisette_client_config_ui import ROW_OLD, ROW_NEW, SHELL_INSERT_ANCHOR, SHELL_ADDITIONS
+    from _anisette_client_config_ui import LOGIN_OLD, LOGIN_NEW, ROW_OLD, ROW_NEW, SHELL_INSERT_ANCHOR, SHELL_ADDITIONS
 
 MARKER = "LC_ANISETTE_CLIENT_CONFIG_V1"
 HOOKS_REL = Path("SideStoreSupport/SideStoreHooks.m")
@@ -297,7 +299,7 @@ def patch_repository(root: Path) -> bool:
                     "LCPerformRequestedAnisetteClientMaintenance(container);" in hooks and
                     SWIFT_SUPPORT in bridge and BRIDGE_METHODS in bridge and
                     CONNECTION_NEW in bridge and CONNECTION_FINISH_NEW in bridge and
-                    SHELL_ADDITIONS in shell and ROW_NEW in shell)
+                    SHELL_ADDITIONS in shell and ROW_NEW in shell and LOGIN_NEW in shell)
         if not complete:
             raise ValueError("Partial Anisette client configuration patch; use pristine pinned inputs")
         return False
@@ -312,6 +314,7 @@ def patch_repository(root: Path) -> bool:
     bridge = replace_once(bridge, CONNECTION_OLD, CONNECTION_NEW, "connection admission")
     bridge = replace_once(bridge, CONNECTION_FINISH_OLD, CONNECTION_FINISH_NEW, "connection recheck")
     shell = replace_once(shell, ROW_OLD, ROW_NEW, "settings entry")
+    shell = replace_once(shell, LOGIN_OLD, LOGIN_NEW, "sign-in guidance")
     shell = replace_once(shell, SHELL_INSERT_ANCHOR, SHELL_ADDITIONS + "\n" + SHELL_INSERT_ANCHOR, "settings view")
     # Compute all outputs before writing, so upstream anchor drift cannot leave a
     # partially patched tree that the following workflow step could compile.

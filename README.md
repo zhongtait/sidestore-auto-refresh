@@ -57,7 +57,7 @@ In copied Refresh All failure details, `router_loopback_pair=detected` means the
 
 ### Sign in and refresh
 
-Authentication uses the external Mac anisette provider `mac-ani.jkcoxson.com` and retains its identity in Keychain. This is a third-party network/privacy trust boundary, not entirely local authentication. Review it before signing in; do not publish provider identity material.
+Normal manual sign-in uses the external Mac Anisette provider `mac-ani.jkcoxson.com` and retains its identity in Keychain. To use the server selected in Settings, choose **Configured Remote Server** under **Advanced diagnostics** at sign-in. Use only providers you trust and keep provider identity data private.
 
 1. With Wi-Fi and the chosen tunnel connected, open **Settings → Account and Signing → Sign In / Authenticate** in the installed app.
 2. Open **Refresh** and run a manual refresh.
@@ -88,6 +88,16 @@ Check these before changing data:
 - If automation did not run, try a manual refresh and check iOS Background App Refresh.
 
 Report the build, device/iOS version, failing action, and a minimal redacted error in [Issues](https://github.com/NRG-Wardog/sidestore-auto-refresh/issues). Never include pairing records, credentials, private keys, or unredacted device logs.
+
+### Remote sign-in returns `-29004` at the first step
+
+If diagnostics show `phase=init`, `state=rejected` and `effective_ec=-29004`, Apple rejected the initial request. HTTP 200 only means a response arrived. If `generation_blob_input=absent` and `generation_blob_output=generated`, this attempt already generated a fresh `adi.pb`. Keep your account, certificates, pairing and cache intact.
+
+**Configured Remote Server** takes Client Info from Anisette and the sign-in User-Agent from SideSign's `grandSlam.userAgent`. The diagnostic label `knownFamilyAgreement` compares broad categories only. Checking these settings can help isolate a difference. It cannot establish why Apple rejected the request.
+
+1. In **Settings → Anisette Servers**, turn off On-Device Anisette and Offline Mode, then select a trusted server. Open **Client configuration → Fetch from selected server**. Review Client Info and User-Agent before saving. A blank User-Agent keeps the previous setting.
+2. Record the original sign-in User-Agent. If the values differ, you can confirm **Use saved User-Agent for sign-in**. This setting applies across servers. On older builds, open **Settings → SideSign Configuration**, edit only `userAgent` inside `grandSlam`, save and reopen to verify. Leave `appleAuth` and `developerServices` unchanged.
+3. In **Account and Signing → Sign In → Advanced diagnostics**, select only **Configured Remote Server** and try once. If it still fails, restore the original value in **SideSign Configuration**. Avoid repeated attempts or resets and keep the full configuration private.
 
 <a id="build-it-yourself"></a>
 ## Development
