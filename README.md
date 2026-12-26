@@ -4,6 +4,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Русский](README.ru.md) · [עברית](README.he.md)
 <!-- /README language selector -->
 
+[操作指南（简体中文）](docs/USER_GUIDE.zh-CN.md)
 
 An independent LiveContainer + SideStore build with a unified interface for guest apps, signing, installation, and on-device refresh.
 
@@ -49,7 +50,7 @@ For example, only on a `192.168.1.x` network with mask `255.255.255.0`, unused `
 
 ### Router loopback with Loon (experimental)
 
-On iOS 26.4 or later, if the router already reflects two addresses on the Wi-Fi subnet, keep Loon connected and **Settings → Services → Connection → Use Local VPN** enabled. Other apps can continue using a separate off-subnet loopback.
+On iOS 26.4 or later, if the router already reflects two addresses on the Wi-Fi subnet, keep Loon connected and **Settings → Connection → Use Local VPN** enabled. Other apps can continue using a separate off-subnet loopback.
 
 When a single IPv4-only tunnel has exactly two adjacent `/32` destinations on the private Wi-Fi subnet, refresh temporarily prefers the higher address. Saved device preferences take precedence. Refresh skips launching LocalDevVPN when it detects this pair. Ambiguous routes leave the built-in SideStore selection in place.
 
@@ -59,11 +60,13 @@ In copied Refresh All failure details, `router_loopback_pair=detected` means the
 
 Normal manual sign-in uses the external Mac Anisette provider `mac-ani.jkcoxson.com` and retains its identity in Keychain. To use the server selected in Settings, choose **Configured Remote Server** under **Advanced diagnostics** at sign-in. Use only providers you trust and keep provider identity data private.
 
-1. With Wi-Fi and the chosen tunnel connected, open **Settings → Account and Signing → Sign In / Authenticate** in the installed app.
-2. Open **Refresh** and run a manual refresh.
-3. Check the final result in refresh history/verification. Starting a task or handing it off is not a successful refresh.
-4. Only after a manual refresh succeeds, enable automatic refresh in **Refresh** and choose an available six-hour, daily, or weekly schedule.
+1. Connect to Wi-Fi and your chosen tunnel. Open **Settings → Account and Signing → Sign In with Apple ID**.
+2. Go to **Refresh → Refresh All**.
+3. Check **Refresh → History** for a verified renewal. A task start or handoff alone does not confirm renewal.
+4. After a successful manual refresh, turn on **Refresh → Schedule → Scheduled refresh**. Choose every six hours, daily or weekly.
 5. Enable iOS Background App Refresh and allow notifications if you want refresh and expiration alerts.
+
+To refresh one active sideloaded app, open **Refresh → Choose one app**, select it and tap **Refresh**. **Clear Selection** brings back **Refresh All**. The schedule always covers all eligible apps.
 
 After initial setup, the computer should not need to remain connected for the supported refresh path. **Background execution is best-effort:** iOS controls when tasks run. Check the last verified refresh before signing expires; a preferred time is not an exact alarm.
 
@@ -95,9 +98,9 @@ If diagnostics show `phase=init`, `state=rejected` and `effective_ec=-29004`, Ap
 
 **Configured Remote Server** takes Client Info from Anisette and the sign-in User-Agent from SideSign's `grandSlam.userAgent`. The diagnostic label `knownFamilyAgreement` compares broad categories only. Checking these settings can help isolate a difference. It cannot establish why Apple rejected the request.
 
-1. In **Settings → Anisette Servers**, turn off On-Device Anisette and Offline Mode, then select a trusted server. Open **Client configuration → Fetch from selected server**. Review Client Info and User-Agent before saving. A blank User-Agent keeps the previous setting.
-2. Record the original sign-in User-Agent. If the values differ, you can confirm **Use saved User-Agent for sign-in**. This setting applies across servers. On older builds, open **Settings → SideSign Configuration**, edit only `userAgent` inside `grandSlam`, save and reopen to verify. Leave `appleAuth` and `developerServices` unchanged.
-3. In **Account and Signing → Sign In → Advanced diagnostics**, select only **Configured Remote Server** and try once. If it still fails, restore the original value in **SideSign Configuration**. Avoid repeated attempts or resets and keep the full configuration private.
+1. In **Settings → Services → Anisette Servers**, turn off On-Device Anisette and Offline Mode, then select a trusted server. Open **Client configuration → Fetch from selected server**. Review Client Info and User-Agent before saving. A blank User-Agent keeps the previous setting.
+2. Record the original sign-in User-Agent. If the values differ, you can confirm **Use saved User-Agent for sign-in**. This setting applies across servers. On older builds, open **SideSign Configuration**, edit only `userAgent` inside `grandSlam`, save and reopen to verify. Leave `appleAuth` and `developerServices` unchanged.
+3. In **Account and Signing → Sign In with Apple ID → Advanced diagnostics**, select only **Configured Remote Server** and try once. If it still fails, restore the original value in **SideSign Configuration**. Avoid repeated attempts or resets and keep the full configuration private.
 
 <a id="build-it-yourself"></a>
 ## Development

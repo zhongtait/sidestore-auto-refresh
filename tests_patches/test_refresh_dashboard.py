@@ -145,6 +145,44 @@ class RefreshDashboardTests(unittest.TestCase):
         for view in ("func localizedScheduleState(", "private var scheduleSummary:"):
             self.assertIn(".scheduleDescription(", declaration(shell, view))
 
+    def test_guide_uses_current_menu_names_and_links(self):
+        root = Path(__file__).resolve().parents[1]
+        guide = (root / "docs/USER_GUIDE.zh-CN.md").read_text(encoding="utf-8")
+        readme = (root / "README.zh-CN.md").read_text(encoding="utf-8")
+        self.assertIn("docs/USER_GUIDE.zh-CN.md", readme)
+        for anchor in re.findall(r"\((?:docs/USER_GUIDE.zh-CN.md)?#([^)]+)\)", readme + guide):
+            if not anchor.isascii():
+                self.assertIn("## " + anchor + "\n", guide)
+        for anchor in re.findall(r"\.\./README\.zh-CN\.md#([^)]+)", guide):
+            self.assertIn(f'<a id="{anchor}"></a>', readme)
+        catalog = json.loads(pinned("Resources/Localizable.xcstrings"))["strings"]
+        for key in ("Account and Signing", "Sign In with Apple ID", "Apps and Data", "Guest Runtime",
+                    "Refresh, Schedule and History", "Import Pairing File", "Scheduled refresh",
+                    "Install with SideStore", "Add to LiveContainer", "lc.appList.installFromUrl",
+                    "lc.appSettings.lockApp", "lc.appSettings.hideApp", "lc.settings.strictHiding",
+                    "lc.appBanner.copyLaunchUrl", "lc.appBanner.addToHomeScreen", "Collapse Return Button",
+                    "Developer Settings", "Nuke SideStore", "Copy Details", "Copy Diagnostics",
+                    "Technical details", "Sign-in diagnostics", "Retry Provisioning", "Test Refresh"):
+            self.assertIn(catalog[key]["localizations"]["zh-Hans"]["stringUnit"]["value"], guide)
+        for path in ("设置 → 账户与签名 → 使用 Apple ID 登录", "设置 → 外观与语言 → 显示源",
+                     "刷新 → 选择单个应用", "取消选择", "刷新 → 计划 → 后台调度诊断"):
+            self.assertIn(path, guide)
+
+    def test_guide_diagnostics_match_the_retained_service_and_shell(self):
+        guide = (Path(__file__).resolve().parents[1] / "docs/USER_GUIDE.zh-CN.md").read_text(encoding="utf-8")
+        support, shell = self.original[launch.SUPPORT_PATH], self.original[dashboard.SHELL]
+        self.assertIn("SS-AUTH-C11-S03-T01-A00", guide)
+        for code in re.findall(r"`(SS-[A-Z]+-D\d+)`", guide):
+            self.assertIn(code, shell)
+        for token in re.findall(r"`([ACFST]\d{2})`", guide):
+            if token.startswith("A"):
+                self.assertIn(f'kindToken = "{token}"', declaration(shell, "static func diagnosticCode(for failure:"))
+            else:
+                self.assertIn(f'return "{token}"', support)
+        for key in ("source_step", "server_code", "retryable", "typed_error", "http_status"):
+            self.assertIn(key + "=", declaration(shell, "enum V3AuthFailureDiagnosticsPolicy"))
+            self.assertIn(key + "=", guide)
+
     def test_late_anchor_drift_does_not_leave_a_partial_dashboard(self):
         settings = self.root / dashboard.SETTINGS
         text = settings.read_text(encoding="utf-8").replace('Section("Build Candidate")', 'Section("Changed")')

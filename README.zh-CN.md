@@ -4,10 +4,11 @@
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Русский](README.ru.md) · [עברית](README.he.md)
 <!-- /README language selector -->
 
+**[新版界面操作指南](docs/USER_GUIDE.zh-CN.md)** · [隐藏功能和手势](docs/USER_GUIDE.zh-CN.md#隐藏功能和手势) · [全部错误码](docs/ERROR_CODES.zh-CN.md) · [离线查询](docs/ERROR_CODES.zh-CN.html) · [常见错误速查](docs/USER_GUIDE.zh-CN.md#常见错误速查)
 
 独立的 LiveContainer + SideStore 构建，在统一界面中管理客体应用、签名、安装和设备端续签。
 
-日常操作使用 **Home / Apps / Sources / Refresh / Settings**。首次安装和配对需要电脑。受支持的续签方式使用 **Wi-Fi + 官方 LocalDevVPN**，不承诺仅使用蜂窝网络即可续签。
+日常操作使用 **首页 / 应用 / 源 / 刷新 / 设置**。首次安装和配对需要电脑。受支持的续签方式使用 **Wi-Fi + 官方 LocalDevVPN**，不承诺仅使用蜂窝网络即可续签。
 
 这不是 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或 [SideStore](https://github.com/SideStore/SideStore) 的官方发行版。
 
@@ -33,6 +34,7 @@ GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已�
 
 **配对文件包含私密的设备访问凭据。不要将其放入问题报告、公开日志或截图。**
 
+<a id="localdevvpn"></a>
 ### 配置 LocalDevVPN
 
 安装 **Coxson Engineering LLC** 开发的官方 **[LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044)**。此方式不需要额外的 IKEv2/IPsec VPN。
@@ -47,23 +49,26 @@ GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已�
 
 **切换到不同的 Wi-Fi 子网后，请先更新两个地址，再续签。**
 
+<a id="router-loopback"></a>
 ### 路由器回环与 Loon（实验性）
 
-在 iOS 26.4 及以上版本，如果路由器已配置同网段双地址回环，保持 Loon 连接，并开启 **设置 → 服务 → 连接 → 使用本地 VPN**。路由器同时给其他应用提供的跨网段回环可以保留。
+在 iOS 26.4 及以上版本，如果路由器已配置同网段双地址回环，保持 Loon 连接，并开启 **设置 → 连接 → 使用本地 VPN**。路由器同时给其他应用提供的跨网段回环可以保留。
 
 当同一条纯 IPv4 隧道在当前私有 Wi-Fi 子网内只有两个相邻的 `/32` 目标时，刷新会临时优先使用较大的地址，保留已保存的设备地址设置。识别到这对路由时，刷新不会拉起 LocalDevVPN。地址不明确时沿用内置 SideStore 的选址逻辑。
 
-如果「刷新全部」失败，复制的诊断中 `router_loopback_pair=detected` 表示主应用发现了这对路由，`router_loopback_hint=registered` 表示内置服务已读回临时地址。实际连接仍取决于设备探测、配对和 CoreDevice 心跳。
+如果「全部刷新」失败，复制的诊断中 `router_loopback_pair=detected` 表示主应用发现了这对路由，`router_loopback_hint=registered` 表示内置服务已读回临时地址。实际连接仍取决于设备探测、配对和 CoreDevice 心跳。
 
 ### 登录并续签
 
 常规手动登录使用外部 Mac Anisette 服务 `mac-ani.jkcoxson.com`，并在 Keychain 中保留其身份信息。在登录的「高级诊断」中选择「已配置的远程服务器」才会使用设置中选定的服务器。请只使用你信任的服务，不要公开服务提供方的身份数据。
 
-1. 连接 Wi-Fi 并按上文选定的方式建立隧道后，在应用中打开 **Settings → Account and Signing → Sign In / Authenticate**。
-2. 打开 **Refresh**，先执行一次手动续签。
-3. 在续签历史和验证结果中确认最终成功。任务开始或控制权交接并不代表续签成功。
-4. 手动续签成功后，再在 **Refresh** 中开启自动续签，选择可用的每六小时、每天或每周计划。
-5. 在 iOS 中开启后台 App 刷新；如需续签和到期提醒，请允许通知。
+1. 连接 Wi-Fi 并按上文选定的方式建立隧道，打开 **设置 → 账户与签名 → 使用 Apple ID 登录**。
+2. 打开 **刷新 → 全部刷新**，先手动续签一次。
+3. 在 **刷新 → 历史记录** 中确认续签已通过验证。任务开始或交接不代表续签成功。
+4. 手动续签成功后，在 **刷新 → 计划** 中开启 **定时刷新**，选择每六小时、每天或每周。
+5. 在 iOS 中开启后台 App 刷新。如需续签和到期提醒，请允许通知。
+
+只续签一个应用时，打开 **刷新 → 选择单个应用**，选中已激活的侧载应用，再点 **刷新**。点 **取消选择** 可恢复 **全部刷新**。定时刷新始终适用于所有符合条件的应用。
 
 完成首次设置后，受支持的续签方式通常无需保持电脑连接。**后台执行尽力而为，不保证准时运行：**实际运行时间由 iOS 决定。请在签名到期前检查最近一次已验证的续签结果，设定时间不是精确闹钟。
 
@@ -79,11 +84,13 @@ GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已�
 <a id="troubleshooting"></a>
 ## 故障排查
 
+遇到 `SS-` 开头的错误，可查[错误码中文对照表](docs/ERROR_CODES.zh-CN.md)，或将[离线查询页](docs/ERROR_CODES.zh-CN.html)保存到本机，在浏览器中粘贴完整编号。登录报错还可展开「技术详细信息」查看 `server_code`。详见[看懂报错](docs/USER_GUIDE.zh-CN.md#看懂报错)。
+
 修改数据前，请先检查：
 
 - 准确的 IPA 和构建版本、开发者信任、开发者模式及必需扩展。
 - 官方 LocalDevVPN 已连接，使用同一子网内两个空闲的 `/32` 地址，并已开启 **Allow Intermediate Addresses**、执行 **Save & Apply**。
-- 配对数据属于当前设备，且 **Account and Signing** 已完成登录认证。
+- 配对数据属于当前设备，且 **账户与签名** 已完成登录认证。
 - 报错所指的阶段：网络/VPN、CoreDevice/RSD、配对、认证、签名或安装。
 - 自动续签未运行时，先测试手动续签，并检查 iOS 后台 App 刷新设置。
 
@@ -91,13 +98,13 @@ GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已�
 
 ### 远程登录在第一步返回 `-29004`
 
-如果诊断显示 `phase=init`、`state=rejected`、`effective_ec=-29004`，Apple 已拒绝初始登录请求。HTTP 200 仅表示收到了响应。若同时有 `generation_blob_input=absent` 和 `generation_blob_output=generated`，这次已经生成了新的 `adi.pb`。先保留账号、证书、配对和现有缓存。
+如果诊断显示 `phase=init`、`state=rejected`、`effective_ec=-29004`，Apple 已拒绝初始登录请求。HTTP 200 仅表示收到了响应。若同时有 `generation_blob_input=absent` 和 `generation_blob_output=generated`，这次已经生成了新的 `adi.pb`。先保留账户、证书、配对和现有缓存。
 
 在「已配置的远程服务器」登录中，Client Info 来自 Anisette，登录 User-Agent 来自 SideSign 的 `grandSlam.userAgent`。诊断中的 `knownFamilyAgreement` 只表示类别相符。可按以下步骤核对这两个设置，无法据此确定 Apple 拒绝的具体原因。
 
-1. 在 **设置 → Anisette 服务器** 关闭设备端 Anisette 和离线模式，选择你信任的服务器。进入 **客户端配置**，点 **从所选服务器获取**。核对 Client Info 和 User-Agent 后保存。User-Agent 留空会保留原设置。
-2. 先记下原登录 User-Agent。两者不同时，可点 **将已保存的 User-Agent 用于登录** 并确认。此设置在不同服务器间共用。旧版可在 **设置 → SideSign 配置** 中仅修改 `grandSlam` 下的 `userAgent`，保存后重新打开核对。保留 `appleAuth` 和 `developerServices` 的原值。
-3. 在 **账户与签名 → 登录 → 高级诊断** 中只选 **已配置的远程服务器**，手动试一次。若仍失败，请在 **SideSign 配置** 中恢复记录的原值。不要反复提交或重置，也不要公开完整配置。
+1. 在 **设置 → 服务 → Anisette 服务器** 关闭设备端 Anisette 和离线模式，选择你信任的服务器。进入 **客户端配置**，点 **从所选服务器获取**。核对 Client Info 和 User-Agent 后保存。User-Agent 留空会保留原设置。
+2. 先记下原登录 User-Agent。两者不同时，可点 **将已保存的 User-Agent 用于登录** 并确认。此设置在不同服务器间共用。旧版可在 **SideSign 配置** 中仅修改 `grandSlam` 下的 `userAgent`，保存后重新打开核对。保留 `appleAuth` 和 `developerServices` 的原值。
+3. 在 **账户与签名 → 使用 Apple ID 登录 → 高级诊断** 中只选 **已配置的远程服务器**，手动试一次。若仍失败，请在 **SideSign 配置** 中恢复记录的原值。不要反复提交或重置，也不要公开完整配置。
 
 <a id="build-it-yourself"></a>
 ## 开发

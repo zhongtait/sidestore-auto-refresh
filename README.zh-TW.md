@@ -7,7 +7,7 @@
 
 獨立的 LiveContainer + SideStore 建置版本，在統一介面中管理客體 App、簽署、安裝和裝置端重新簽署。
 
-日常操作使用 **Home / Apps / Sources / Refresh / Settings**。首次安裝和配對需要電腦。支援的重新簽署方式使用 **Wi-Fi + 官方 LocalDevVPN**，不承諾只透過行動網路即可重新簽署。
+日常操作使用 **首頁 / 應用程式 / 來源 / 重新整理 / 設定**。首次安裝和配對需要電腦。支援的重新簽署方式使用 **Wi-Fi + 官方 LocalDevVPN**，不承諾只透過行動網路即可重新簽署。
 
 這不是 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或 [SideStore](https://github.com/SideStore/SideStore) 的官方版本。
 
@@ -51,11 +51,13 @@ GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解�
 
 一般手動登入使用外部 Mac Anisette 服務 `mac-ani.jkcoxson.com`，並在 Keychain 中保留其身分資訊。在登入的「進階診斷」中選擇「已設定的遠端伺服器」才會使用設定中選定的伺服器。請只使用你信任的服務，不要公開服務提供者的身分資料。
 
-1. 連接 Wi-Fi 和 LocalDevVPN 後，在 App 中開啟 **Settings → Account and Signing → Sign In / Authenticate**。
-2. 開啟 **Refresh**，先執行一次手動重新簽署。
-3. 在重新簽署歷史和驗證結果中確認最終成功。工作開始或控制權交接並不代表重新簽署成功。
-4. 手動重新簽署成功後，再在 **Refresh** 中啟用自動重新簽署，選擇可用的每六小時、每天或每週排程。
-5. 在 iOS 中開啟背景 App 重新整理；如需重新簽署和到期提醒，請允許通知。
+1. 連接 Wi-Fi 和 LocalDevVPN 後，開啟 **設定 → 帳號與簽署 → 使用 Apple ID 登入**。
+2. 開啟 **重新整理 → 全部重新整理**，先手動重新簽署一次。
+3. 在 **重新整理 → 歷史記錄** 中確認重新簽署已通過驗證。工作開始或交接不代表重新簽署成功。
+4. 手動重新簽署成功後，在 **重新整理 → 排程** 中開啟 **排程重新整理**，選擇每六小時、每天或每週。
+5. 在 iOS 中開啟背景 App 重新整理。如需重新簽署和到期提醒，請允許通知。
+
+若只想重新簽署一個應用程式，開啟 **重新整理 → 選擇單一應用程式**，選取已啟用的側載應用程式，再點選 **重新整理**。點選 **取消選擇** 可恢復 **全部重新整理**。排程仍適用於所有符合條件的應用程式。
 
 完成首次設定後，支援的重新簽署方式通常不需要保持電腦連接。**背景執行會盡力完成，但不保證準時：**實際執行時間由 iOS 決定。請在簽章到期前檢查最近一次已驗證的重新簽署結果，設定時間不是精確鬧鐘。
 
@@ -75,7 +77,7 @@ GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解�
 
 - 正確的 IPA 和建置版本、開發者信任、開發者模式及必要的延伸功能。
 - 官方 LocalDevVPN 已連接，使用同一子網路內兩個未使用的 `/32` 位址，並已開啟 **Allow Intermediate Addresses**、執行 **Save & Apply**。
-- 配對資料屬於目前裝置，且 **Account and Signing** 已完成登入驗證。
+- 配對資料屬於目前裝置，且 **帳號與簽署** 已完成登入驗證。
 - 錯誤所指的階段：網路/VPN、CoreDevice/RSD、配對、驗證、簽署或安裝。
 - 自動重新簽署未執行時，先測試手動重新簽署，並檢查 iOS 背景 App 重新整理設定。
 
@@ -87,9 +89,9 @@ GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解�
 
 使用「已設定的遠端伺服器」登入時，Client Info 來自 Anisette，登入 User-Agent 來自 SideSign 的 `grandSlam.userAgent`。診斷中的 `knownFamilyAgreement` 只表示類別相符。以下步驟可協助核對設定，無法確定 Apple 拒絕的原因。
 
-1. 在 **設定 → Anisette 伺服器** 關閉裝置端 Anisette 和離線模式，選擇你信任的伺服器。進入 **用戶端設定**，點選 **從所選伺服器取得**。核對 Client Info 和 User-Agent 後儲存。User-Agent 留空會保留原設定。
-2. 先記下原本的登入 User-Agent。若兩者不同，可點選 **將已儲存的 User-Agent 用於登入** 並確認。此設定在不同伺服器間共用。舊版可在 **設定 → SideSign 設定** 中只修改 `grandSlam` 下的 `userAgent`，儲存後重新開啟核對。保留 `appleAuth` 和 `developerServices` 的原值。
-3. 在 **帳號與簽署 → 登入 → 進階診斷** 中只選 **已設定的遠端伺服器**，手動試一次。若仍失敗，請在 **SideSign 設定** 中還原記下的原值。請勿反覆提交或重設，也不要公開完整設定。
+1. 在 **設定 → 服務 → Anisette 伺服器** 關閉裝置端 Anisette 和離線模式，選擇你信任的伺服器。進入 **用戶端設定**，點選 **從所選伺服器取得**。核對 Client Info 和 User-Agent 後儲存。User-Agent 留空會保留原設定。
+2. 先記下原本的登入 User-Agent。若兩者不同，可點選 **將已儲存的 User-Agent 用於登入** 並確認。此設定在不同伺服器間共用。舊版可在 **SideSign 設定** 中只修改 `grandSlam` 下的 `userAgent`，儲存後重新開啟核對。保留 `appleAuth` 和 `developerServices` 的原值。
+3. 在 **帳號與簽署 → 使用 Apple ID 登入 → 進階診斷** 中只選 **已設定的遠端伺服器**，手動試一次。若仍失敗，請在 **SideSign 設定** 中還原記下的原值。請勿反覆提交或重設，也不要公開完整設定。
 
 <a id="build-it-yourself"></a>
 ## 開發
