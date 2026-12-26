@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from scripts import _anisette_client_config_service as service
+from scripts import patch_signing_state_reset as signing
 
 
 REQUEST_NAME = ".LCAnisetteClientConfigRequestV1.plist"
@@ -60,6 +61,7 @@ static OSStatus LCTestSecItemCopyMatching(CFDictionaryRef raw, CFTypeRef *result
     [LCTestCopies addObject:LCTestQuery(query)];
     if (LCTestModeIs(@"locked")) return errSecInteractionNotAllowed;
     NSString *account = query[(__bridge id)kSecAttrAccount];
+    if (LCTestModeIs(@"marker-locked") && [account isEqualToString:@"migrated-v1"]) return errSecInteractionNotAllowed;
     if (LCTestModeIs(@"verify-locked") && [account isEqualToString:@"adiPb"]) return errSecInteractionNotAllowed;
     NSMutableDictionary *items = [query[(__bridge id)kSecAttrSynchronizable] boolValue] ? LCTestSyncedItems : LCTestLocalItems;
     id value = items[account];
@@ -144,6 +146,7 @@ int main(int argc, char **argv) {
         LCTestSyncedItems = [@{@"adiPb": @"other-device-blob", @"identifier": @"other-device-identifier",
             @"appleIDPassword": @"other-device-password", @"LCAnisetteIdentityRecoveryV1": @"other-device-journal"} mutableCopy];
         if (LCTestModeIs(@"journal")) LCTestLocalItems[@"LCAnisetteIdentityRecoveryV1"] = @"local-recovery";
+        if (!LCTestModeIs(@"marker-missing") && !LCTestModeIs(@"journal")) LCTestLocalItems[@"migrated-v1"] = @"1";
         if (LCTestModeIs(@"empty-adi")) [LCTestLocalItems removeObjectForKey:@"adiPb"];
         LCTestDefaults *defaults = LCTestDefaults.standardUserDefaults;
         defaults.values = [@{@"menuAnisetteURL": @"https://selected.example.invalid/",
@@ -201,7 +204,10 @@ class AnisetteClientConfigServiceTests(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         source = Path(cls.temp.name) / "maintenance.m"
         cls.binary = Path(cls.temp.name) / "maintenance"
-        source.write_text(HARNESS.replace("__PRODUCTION_HELPERS__", service.HOOK_HELPERS), encoding="utf-8")
+        hooks = signing.HOOKS_INSTALL_NEW
+        marker = hooks[hooks.index("static NSDictionary *LCLocalKeychainMigrationMarker(void)"):
+                       hooks.index("static OSStatus LCMarkLocalKeychainMigrated(void)")]
+        source.write_text(HARNESS.replace("__PRODUCTION_HELPERS__", marker + service.HOOK_HELPERS), encoding="utf-8")
         built = subprocess.run([
             clang, "-fobjc-arc", "-Wall", "-Werror", "-Wno-unused-function",
             "-framework", "Foundation", "-framework", "Security", str(source), "-o", str(cls.binary),
@@ -389,9 +395,11 @@ class AnisetteClientConfigServiceTests(unittest.TestCase):
                 self.assertEqual(report["local"], expected)
                 self.assertEqual(report["synced"], report["initialSynced"])
                 self.assertEqual([query["account"] for query in report["deletes"]], ["adiPb"])
+                self.assertEqual([query["account"] for query in report["copies"]],
+                                 ["LCAnisetteIdentityRecoveryV1", "migrated-v1", "adiPb"])
                 for query in report["copies"] + report["deletes"]:
-                    self.assertEqual(query["service"], "com.kdt.livecontainer")
-                    self.assertIn(query["account"], ("adiPb", "LCAnisetteIdentityRecoveryV1"))
+                    suffix = ".local-keychain" if query["account"] == "migrated-v1" else ""
+                    self.assertEqual(query["service"], "com.kdt.livecontainer" + suffix)
                     self.assertEqual(query["sync"], "local")
                     self.assertTrue(query["genericPassword"])
                     self.assertFalse(query["accessGroup"])
@@ -416,6 +424,18 @@ class AnisetteClientConfigServiceTests(unittest.TestCase):
                 self.assert_result(result, action="resetADI", success=False, error=error)
                 self.assert_no_mutation(report)
                 self.assertFalse(result["adiReset"])
+                self.assertEqual([q["account"] for q in report["copies"]], ["LCAnisetteIdentityRecoveryV1"])
+
+    def test_blob_reset_requires_a_readable_existing_local_migration_marker(self):
+        for mode in ("marker-missing", "marker-locked"):
+            with self.subTest(mode=mode):
+                report, result, left = self.run_service(self.reset_request(), mode=mode)
+                self.assertFalse(left)
+                self.assert_result(result, action="resetADI", success=False, error="keychainReadFailed")
+                self.assert_no_mutation(report)
+                self.assertFalse(result["adiReset"])
+                self.assertEqual([q["account"] for q in report["copies"]],
+                                 ["LCAnisetteIdentityRecoveryV1", "migrated-v1"])
 
     def test_delete_failure_and_absence_verification_failure_never_claim_reset_succeeded(self):
         for mode, error in (("delete-fails", "keychainDeleteFailed"), ("delete-locked", "keychainDeleteFailed"),

@@ -13,6 +13,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import patch_launch_refresh_policy as patch
+from scripts import patch_refresh_recovery_deadlock as recovery
 from tests.support.product_sources import SOURCES, declaration_end
 
 POLICY_HARNESS = """
@@ -594,14 +595,121 @@ __CALLBACK_RECEIPT__
         RefreshHandler.shared.sent(runID.uuidString)
         try await pause(.dispatched)
         try await FixtureResults.refreshAllApps(runID: runID)
-        d.removeObject(forKey: LiveContainerAutoRefreshScheduler.uncertainMutationKey)
+        let manifest = d.dictionary(forKey: LiveContainerAutoRefreshScheduler.verificationKey)
+        if V3RefreshEvidencePolicy.canClearUncertainty(manifest, runID: runID.uuidString) {
+            CombinedVerification.clearUncertainty(d, runID: runID.uuidString)
+        }
         if !FixtureResults.incomplete { commandCompleted(runID.uuidString, defaults: d) }
         RefreshHandler.shared.received()
         try await pause(.delivered)
     }
 }
 
+enum V3SharedAppGroup {
+    static func sharedUserDefaults() -> UserDefaults? { V3SharedRefreshStore.defaults }
+}
+
+@MainActor final class V3ServiceBridge {
+    static let shared = V3ServiceBridge()
+    static func strictBool(_ value: Any?) -> Bool? { V3WireContract.strictBool(value) }
+    var recoveryHold = false
+    var retired: [String] = []
+    var beforeReply: (() throws -> Void)?
+    func setHostRecoveryHold(_ active: Bool) { recoveryHold = active }
+    func retireReconciledRefreshService(runID: String) { retired.append(runID) }
+    func connect() async throws {}
+    func request(operation: String, target: String, payload: [String: Any]) async throws -> [String: Any] {
+        precondition(operation == "refreshAdmissionReconcile")
+        try beforeReply?()
+        return ["runID": target, "released": true, "reconciled": true]
+    }
+}
+
+@MainActor final class RecoveryStore {
+    var unresolvedRefreshRecoveryRunID: String?
+    var unresolvedOperationRecovery: String?, unresolvedDirectRecovery: String?
+    var unresolvedRecoveryJournalUnreadable = false
+    var error: String?, notice: String?
+    var reloads = 0
+    func reload() { reloads += 1 }
+__RECONCILE_LOST_REFRESH__
+
+    func exerciseLateReply() async {
+        let bridge = V3ServiceBridge.shared
+        let old = UUID().uuidString, current = UUID().uuidString
+        for manual in [false, true] {
+            for failure in [false, true] {
+                bridge.recoveryHold = true
+                unresolvedRefreshRecoveryRunID = old
+                bridge.beforeReply = {
+                    self.unresolvedRefreshRecoveryRunID = current
+                    if failure { throw CancellationError() }
+                }
+                if manual { reconcileLostRefreshAfterDeviceCheck() }
+                else { reconcileLostRefresh(runID: old, manual: false) }
+                await LiveContainerAutoRefreshScheduler.until { !self.isAutoReconcilingLostRefresh }
+                precondition(unresolvedRefreshRecoveryRunID == current && bridge.recoveryHold)
+                precondition(bridge.retired.isEmpty && reloads == 0 && notice == nil && error == nil)
+            }
+        }
+        bridge.beforeReply = nil
+        reconcileLostRefreshAfterDeviceCheck()
+        while isAutoReconcilingLostRefresh { try? await Task.sleep(nanoseconds: 10_000_000) }
+        precondition(unresolvedRefreshRecoveryRunID == nil && !bridge.recoveryHold)
+        precondition(bridge.retired == [current] && reloads == 1 && notice != nil && error == nil)
+    }
+}
+
 extension LiveContainerAutoRefreshScheduler {
+    // Run the actual snapshot tail with no outstanding service operations.
+    static func applyIdleStatus() {
+        let snapshot = ["busy": false, "activeMutation": false, "recoveryHold": false]
+        let unresolvedOperationRecovery: String? = nil, unresolvedRefreshRecoveryRunID: String? = nil
+        let unresolvedDirectRecovery: String? = nil
+        let recoveryHold = false, unresolvedRecoveryJournalUnreadable = false
+__STATUS_RECOVERY__
+    }
+
+    static func exerciseUnconfirmedReadback() async {
+        arm(.none)
+        FixtureResults.verificationEvidence = [
+            "version": 1, "mutationDispatched": true, "installAcknowledged": true,
+            "profileStore": "unavailable", "renewal": "unknown", "certificate": "unknown",
+            "reason": "readbackUnavailable"]
+        defer { FixtureResults.verificationEvidence = FixtureResults.renewedEvidence }
+        let task = BGProcessingTask()
+        handle(task, source: "bgprocessing")
+        await until { automaticRun == nil }
+        let id = defaults.string(forKey: uncertainMutationKey)!
+        let ticket = uncertaintyTicket()!
+        precondition(task.completions == [false] && ticket.runID == id)
+        applyIdleStatus()
+        precondition(uncertaintyTicket()?.runID == id && BGTaskScheduler.shared.requests.isEmpty)
+
+        // A missing result, another run's results, and a handoff cannot release this hold.
+        defaults.removeObject(forKey: verificationKey)
+        applyIdleStatus()
+        FixtureResults.verificationEvidence = FixtureResults.renewedEvidence
+        var evidence: [String: Any] = ["version": 2, "schema": "LiveContainerRefreshManifestV2",
+            "run_id": UUID().uuidString, "expected_ids": ["app"], "results": [FixtureResults.successfulResult("app")]]
+        defaults.set(evidence, forKey: verificationKey)
+        applyIdleStatus()
+        evidence["run_id"] = id
+        evidence["host_handoff"] = true
+        defaults.set(evidence, forKey: verificationKey)
+        applyIdleStatus()
+        precondition(uncertaintyTicket()?.runID == id && BGTaskScheduler.shared.requests.isEmpty)
+
+        // Matching terminal evidence allows scheduling without rewriting the failed history.
+        evidence["host_handoff"] = false
+        defaults.set(evidence, forKey: verificationKey)
+        applyIdleStatus()
+        applyIdleStatus()
+        precondition(defaults.string(forKey: uncertainMutationKey) == nil)
+        precondition(BGTaskScheduler.shared.requests.count == 2 && Bridge.calls == 1)
+        precondition(runLedger()[id]?["state"] as? String == "failed")
+    }
+
     typealias Bridge = LiveContainerRefreshBridge
     static func until(_ condition: () -> Bool) async {
         for _ in 0..<1000 {
@@ -1228,6 +1336,43 @@ extension LiveContainerAutoRefreshScheduler {
         let start = UNUserNotificationCenter.current().requests.first { $0.identifier.hasSuffix(".started") }!.content
         precondition(start.sound != nil && start.interruptionLevel == .active)
     }
+
+    static func exerciseHeartbeatRetry() async {
+        for wifiLost in [true, false] {
+            let target = arm(.delivered)
+            FixtureResults.resultFailure = .heartbeat
+            let task = BGProcessingTask()
+            handle(task, source: "bgprocessing")
+            await until { Bridge.waiting != nil }
+            let work = automaticRun!.work!, id = activeRun!.uuidString
+            let first = defaults.dictionary(forKey: verificationKey)!
+            precondition(verifyRefreshManifest(runID: id).failure?.stage == .heartbeat)
+            // Only the first attempt fails. Keep the tunnel up in both cases.
+            FixtureResults.resultFailure = nil
+            if wifiLost {
+                LiveContainerNetworkPreflight.error = NSError(domain: "LiveContainerRefresh.Network", code: 1)
+            }
+            Bridge.stop = .none
+            Bridge.resume()
+            await work.value
+            precondition(LiveContainerNetworkPreflight.checks == 2)
+            precondition(LiveContainerNetworkPreflight.runIDs.suffix(2) == [id, id])
+            precondition(task.completions == [!wifiLost] && Bridge.calls == (wifiLost ? 1 : 2))
+            let record = runLedger()[id]!
+            if wifiLost {
+                precondition(defaults.string(forKey: healthStateKey) == "WIFI_UNAVAILABLE")
+                precondition(record["network_preflight"] as? String == "failed")
+                precondition((record["manifest_summary"] as? [String: Any])?["failed_count"] as? Int == 1)
+                precondition(NSDictionary(dictionary: first).isEqual(defaults.dictionary(forKey: verificationKey)))
+                precondition(defaults.string(forKey: "liveContainerAutoRefreshReceivedRunID") == id)
+                precondition(defaults.object(forKey: deadlineKey) as? Date == nextDate(after: target))
+            } else {
+                precondition(record["network_preflight"] as? String == "passed")
+                precondition(record["state"] as? String == "completed")
+                precondition(defaults.string(forKey: lastResultKey) == "verified")
+            }
+        }
+    }
 }
 
 @main struct DeliveryTests {
@@ -1245,6 +1390,9 @@ extension LiveContainerAutoRefreshScheduler {
         await LiveContainerAutoRefreshScheduler.exerciseVerificationRace()
         await LiveContainerAutoRefreshScheduler.exerciseRelaunch()
         await LiveContainerAutoRefreshScheduler.exercisePreflight()
+        await RecoveryStore().exerciseLateReply()
+        await LiveContainerAutoRefreshScheduler.exerciseUnconfirmedReadback()
+        await LiveContainerAutoRefreshScheduler.exerciseHeartbeatRetry()
         print("BACKGROUND_DELIVERY_PASS")
     }
 }
@@ -1300,6 +1448,8 @@ class PinnedSchedulerTests(unittest.TestCase):
             1,
         )
         stubs = stubs.replace("enum LiveContainerRefreshBridge {", "enum FixtureResults {")
+        stubs = stubs.replace("retryable: resultRetryable).wire",
+                              "retryable: resultRetryable, sourceStep: .refreshReadiness).wire")
         stubs = stubs.replace("class UNMutableNotificationContent {", """class UNMutableNotificationContent {
     enum Level { case active, passive }
     var interruptionLevel = Level.active""")
@@ -1308,6 +1458,8 @@ class PinnedSchedulerTests(unittest.TestCase):
         checks += 1
         try await LiveContainerRefreshBridge.pause(.network)""")
         harness = (BACKGROUND_HARNESS.replace("__CALLBACK_RECEIPT__", patch.CALLBACK_RECEIPT)
+                   .replace("__RECONCILE_LOST_REFRESH__", recovery.RECONCILE_NEW.replace("@Published ", ""))
+                   .replace("__STATUS_RECOVERY__", recovery.CLEAR_STALE_UNCERTAIN_NEW)
                    .replace("__COMMAND_TIMING__", support_declaration("@MainActor public static func pendingCommandStart("))
                    .replace("__AWAIT_READY__", support_declaration("private func awaitServiceReady("))
                    .replace("__FINISH_COMMAND__", support_declaration("private func finishRefreshContinuation(")))
@@ -1566,11 +1718,23 @@ let flags: [Bool] = [
             try await LiveContainerHeartbeatReadinessRetryPolicy.run(attempt: {
                 twice.attempts += 1
                 throw failure()
-            }, mayRetry: { _ in check(retried: twice.settles > 0) },
+            }, mayRetry: { _ in check(retried: twice.prepares > 0) },
                settle: { twice.settles += 1 }, prepareRetry: { twice.prepares += 1 })
             fatalError("Expected second failure")
         } catch {
             precondition(twice.attempts == 2 && twice.settles == 1 && twice.prepares == 1)
+        }
+
+        let changed = Box()
+        do {
+            try await LiveContainerHeartbeatReadinessRetryPolicy.run(attempt: {
+                changed.attempts += 1
+                throw failure()
+            }, mayRetry: { _ in check(uncertain: changed.settles > 0 ? runID : nil) },
+               settle: { changed.settles += 1 }, prepareRetry: { changed.prepares += 1 })
+            fatalError("Expected retry refusal after losing the original evidence")
+        } catch {
+            precondition(changed.attempts == 1 && changed.settles == 1 && changed.prepares == 0)
         }
     }
 }

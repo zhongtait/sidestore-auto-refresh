@@ -13,8 +13,7 @@ on:
 permissions:
   contents: write
 
-# A newer push supersedes an older build, so an older run can never overwrite the
-# release asset after a newer one.
+# Cancel superseded builds. Only the current main commit can publish a release.
 concurrency:
   group: package-ipa-${{ github.ref }}
   cancel-in-progress: true
@@ -88,6 +87,7 @@ jobs:
           echo "eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3  official-v6.0.1.ipa" | shasum -a 256 -c -
 
       - name: Package LiveContainer-SideStore-v6.0.1.ipa with Patches
+        id: package
         run: |
           set -euxo pipefail
           command -v ldid || brew install ldid
@@ -113,7 +113,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Delete :LCProductLine" "$APP/Info.plist" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :LCProductLine string sidestore-auto-refresh-${GITHUB_SHA::12}" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Delete :LCBuildRunURL" "$APP/Info.plist" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :LCBuildRunURL string ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :LCBuildRunURL string ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" "$APP/Info.plist"
 
           # Verify that SideStoreApp.framework retains V3SideStoreService (avoiding SS-READY-C09-L19)
           # and that all patched binaries contain their expected symbols across all Mach-O segments
@@ -135,6 +135,7 @@ jobs:
                   b".LCSigningStateResetRequestV1.plist",
                   b"V3AccountDatabaseActivationPendingV1",
                   b"[LC_KEYCHAIN_LOCAL]",
+                  b".LCAnisetteClientConfigRequestV1.plist",
               ],
               target_tl: [
                   b"_forceUpdateInterfaceOrientationIncludingRetargeting:",
@@ -145,6 +146,7 @@ jobs:
                   b"resetEmbeddedSigningState",
                   b"Reset Saved Signing State",
                   b"LC_HOME_REFRESH_OVERVIEW",
+                  b"HEARTBEAT_READINESS_RETRY",
               ],
           }
           for bin_path, tokens in checks.items():
@@ -162,8 +164,11 @@ jobs:
           zip -qr ../LiveContainer-SideStore-v6.0.1.ipa Payload -x "._*" -x ".DS_Store" -x "__MACOSX"
           cd ..
 
-          shasum -a 256 LiveContainer-SideStore-v6.0.1.ipa
-          ls -lh LiveContainer-SideStore-v6.0.1.ipa
+          IPA="LiveContainer-SideStore-v6.0.1.ipa"
+          unzip -tq "$IPA"
+          DIGEST=$(shasum -a 256 "$IPA" | awk '{print $1}')
+          echo "sha256=$DIGEST" >> "$GITHUB_OUTPUT"
+          printf '### %s\n\nCommit `%s`\n\nSHA-256 `%s`\n' "$IPA" "$GITHUB_SHA" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload LiveContainer-SideStore-v6.0.1.ipa
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -173,18 +178,43 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IPA_SHA256: ${{ steps.package.outputs.sha256 }}
         run: |
           set -euo pipefail
-          cd sidestore-auto-refresh
-          RELEASE_TAG="v6.0.1-orientation-patch"
-          TITLE="LiveContainer-SideStore v6.0.1 (patched)"
-          NOTES="Patched build of the official LiveContainer-SideStore v6.0.1 IPA, built from ${GITHUB_REPOSITORY}@${GITHUB_SHA} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}). Adds dynamic guest orientation, a launch refresh policy, automatic reconciliation of lost refreshes, Anisette server auto-sync, certificate export guidance, and repair/reset of the embedded SideStore signing state."
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" ../LiveContainer-SideStore-v6.0.1.ipa --clobber
-            gh release edit "$RELEASE_TAG" --title "$TITLE" --notes "$NOTES"
-          else
-            gh release create "$RELEASE_TAG" ../LiveContainer-SideStore-v6.0.1.ipa \
-              --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+          MAIN_SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$MAIN_SHA" != "$GITHUB_SHA" ]]; then
+            echo "Skipping publication because main has advanced."
+            exit 0
           fi
+
+          # A rerun must never replace the IPA or link it to a different source archive.
+          TAG="v6.0.1-patch-${GITHUB_SHA::12}"
+          TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
+          if [[ -n "$TAG_SHA" ]]; then
+            if [[ "$TAG_SHA" != "$GITHUB_SHA" ]]; then
+              echo "::error::The tag $TAG already points to a different commit."
+              exit 1
+            fi
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+              echo "Keeping the published release $TAG unchanged."
+              exit 0
+            fi
+          fi
+
+          IPA="LiveContainer-SideStore-v6.0.1.ipa"
+          TITLE="LiveContainer-SideStore v6.0.1 (patched ${GITHUB_SHA::12})"
+          cat > release-notes.md <<EOF
+          Patched build of the official v6.0.1 IPA with guest orientation, refresh scheduling and recovery, and embedded SideStore settings and signing repair.
+
+          [Source commit ${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) · [Build ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT})
+
+          SHA-256 for ${IPA}
+
+              ${IPA_SHA256}
+          EOF
+          gh release create "$TAG" "$IPA" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md --latest

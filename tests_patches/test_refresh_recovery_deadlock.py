@@ -100,7 +100,7 @@ class RefreshRecoveryDeadlockPatchTests(unittest.TestCase):
             self.assertIn(BANNER_NEW, shell_content)
             self.assertIn(BANNER_VIEW_NEW, shell_content)
             self.assertIn(PRESENT_ERROR_NEW, shell_content)
-            self.assertIn("autoReconcileLostRefresh(runID: runID)", shell_content)
+            self.assertEqual(shell_content.count("reconcileLostRefresh(runID: runID, manual: false)"), 2)
             self.assertNotIn("autoRestartOrphanedRefreshService", shell_content)
             # Recovery-only evidence marks the host connected but is never reported as applied.
             self.assertIn("connected = true", ACCEPT_NEW)
@@ -108,6 +108,8 @@ class RefreshRecoveryDeadlockPatchTests(unittest.TestCase):
             self.assertIn("if !isAutoReconcilingLostRefresh { present(error) }", shell_content)
             self.assertIn("updateLocalHostRecoveryHold()", shell_content)
             self.assertIn("clearReconciledRefreshState(runID: runID)", shell_content)
+            # Service ownership can be reconciled before profile readback settles.
+            self.assertNotIn("removeObject(forKey:", RECONCILE_NEW)
             self.assertIn("liveContainerAutoRefreshUncertainMutationRunID", shell_content)
             self.assertNotIn("reload(manual: false)", RECONCILE_NEW)
 

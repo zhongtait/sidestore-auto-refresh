@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from scripts import patch_anisette_client_config as patch
+from scripts import patch_signing_state_reset as signing
 
 
 HARNESS = r'''
@@ -53,6 +54,7 @@ __PRODUCTION_SUPPORT__
     static let shared = RefreshHandler()
     var sideStorePid: Int32 = 0
     var retiringPID: Int32 = 0
+    var launchID: UUID?
     var retiringRequestPending: String?
     var stopCount = 0
     var ownerProbe: (() -> Bool)?
@@ -261,6 +263,7 @@ func metadataScenarios() throws -> Int {
         RefreshHandler.shared.service.connector = { try await bridge.connect() }
         if Fixture.mode == "busy" { bridge.activeMutation = "existing-owner" }
         if Fixture.mode == "stuck-pid" { RefreshHandler.shared.sideStorePid = getpid() }
+        if Fixture.mode == "active-launch" { RefreshHandler.shared.launchID = UUID() }
         if Fixture.mode == "existing-request" {
             try FileManager.default.createDirectory(at: Fixture.storage, withIntermediateDirectories: true)
             try Data("earlier-request".utf8).write(to: Fixture.requestURL)
@@ -352,7 +355,7 @@ class AnisetteClientConfigHostTests(unittest.TestCase):
         source = root / "client-config.swift"
         source.write_text(HARNESS.replace("__PRODUCTION_SUPPORT__", patch.SWIFT_SUPPORT)
                           .replace("__PRODUCTION_BRIDGE_METHODS__", patch.BRIDGE_METHODS)
-                          .replace("__PRODUCTION_RETIREMENT_HELPER__", patch.RETIREMENT_HELPER)
+                          .replace("__PRODUCTION_RETIREMENT_HELPER__", signing.RETIREMENT_HELPER)
                           .replace("__PRODUCTION_CONNECTION_ADMISSION__", patch.CONNECTION_NEW)
                           .replace("__PRODUCTION_CONNECTION_RECHECK__", patch.CONNECTION_FINISH_NEW), encoding="utf-8")
         cls.binary = root / "client-config"
@@ -480,11 +483,13 @@ class AnisetteClientConfigHostTests(unittest.TestCase):
         self.assertEqual(len(report["requests"]), 1)
 
     def test_a_pending_old_launch_prevents_publication_until_it_has_settled(self):
-        report = self.run_host("late-old-launch")
-        self.assertEqual(report["outcome"], "serviceUnavailable")
-        self.assertEqual((report["stopCount"], report["connectCount"]), (1, 0))
-        self.assertFalse(report["requestExists"])
-        self.assertEqual(report["requests"], [])
+        for mode in ("late-old-launch", "active-launch"):
+            with self.subTest(mode=mode):
+                report = self.run_host(mode)
+                self.assertEqual(report["outcome"], "serviceUnavailable")
+                self.assertEqual((report["stopCount"], report["connectCount"]), (1, 0))
+                self.assertFalse(report["requestExists"])
+                self.assertEqual(report["requests"], [])
         report = self.run_host("late-launch-settles")
         self.assertEqual(report["outcome"], "success")
         self.assertEqual((report["stopCount"], report["connectCount"]), (1, 1))

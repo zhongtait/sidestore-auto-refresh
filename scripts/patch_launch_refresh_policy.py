@@ -199,6 +199,8 @@ enum LiveContainerHeartbeatReadinessRetryPolicy {
             guard mayRetry(error) else { throw error }
             try await settle()
             try Task.checkCancellation()
+            // The service may have replaced the evidence while we waited.
+            guard mayRetry(error) else { throw error }
             try prepareRetry()
             // Deliberately outside a retry loop: a second failure is final.
             try await attempt()
@@ -236,21 +238,20 @@ VPN_RECOVERY_NEW = """        let singleAttempt: () async throws -> Void = {
                     uncertainMutationRunID: defaults.string(forKey: uncertainMutationKey),
                     manifest: defaults.dictionary(forKey: verificationKey))
             }, settle: {
-                heartbeatRetryAttempted = true
                 try await Task.sleep(nanoseconds: LiveContainerHeartbeatReadinessRetryPolicy.settleDelayNanoseconds)
+                try Task.checkCancellation()
+                guard ownsNetworkRun() else { throw CancellationError() }
+                // A tunnel can survive a switch to cellular. Keep the first
+                // result until Wi-Fi and the tunnel pass a fresh passive check.
+                recordNetworkPreflight("pending", runID: runID.uuidString)
+                _ = try await LiveContainerNetworkPreflight.check(
+                    allowForegroundActivation: false, runID: runID.uuidString, ownsRun: ownsNetworkRun)
+                try Task.checkCancellation()
+                guard ownsNetworkRun() else { throw CancellationError() }
+                recordNetworkPreflight("passed", runID: runID.uuidString)
             }, prepareRetry: {
-                guard ownsNetworkRun(),
-                      activeRun == runID,
-                      defaults.string(forKey: activeRunKey) == runID.uuidString,
-                      defaults.string(forKey: expectedRunKey) == runID.uuidString,
-                      !defaults.bool(forKey: hostHandoffKey),
-                      defaults.string(forKey: uncertainMutationKey) == nil,
-                      LiveContainerNetworkPreflight.hasTunnelInterface() else { throw CancellationError() }
-                if let requestID {
-                    guard defaults.string(forKey: activeManualRequestKey) == requestID else { throw CancellationError() }
-                } else {
-                    guard defaults.string(forKey: activeManualRequestKey) == nil else { throw CancellationError() }
-                }
+                guard ownsNetworkRun() else { throw CancellationError() }
+                heartbeatRetryAttempted = true
                 defaults.removeObject(forKey: verificationKey)
                 defaults.removeObject(forKey: "liveContainerAutoRefreshReceivedRunID")
                 print("[LIVE_CONTAINER_REFRESH] HEARTBEAT_READINESS_RETRY run_id=\\(runID.uuidString) retry=1")

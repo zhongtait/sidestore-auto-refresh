@@ -14,13 +14,11 @@
 <a id="verification-status"></a>
 ## הורדה
 
-**[הורדת IPA בגרסה v6.0.1](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa)** · [הערות גרסה ומגבלות](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)
+**[הורדת הגרסה העדכנית עם התיקונים](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
 
-קובץ: `LiveContainer-SideStore-v6.0.1.ipa`
+בקטע **Assets** הורידו את `LiveContainer-SideStore-v6.0.1.ipa`. לפני ההתקנה השוו את ערך ה־SHA-256 לערך שבדף הגרסה או בסיכום הבנייה המתאים ב־GitHub Actions. לכל גרסה חדשה יש תג משלה שמצביע על הקומיט שממנו נבנתה.
 
-SHA-256: `eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
-
-ארכיוני קוד המקור של GitHub אינם קובצי IPA להתקנה. יש לבדוק את שם הקובץ ואת סכום הביקורת, ולא רק את מספר הגרסה שמוצג באפליקציה. היקף הבדיקות והמגבלות מופיעים בהערות הגרסה. הצלחת הבנייה אינה הוכחה שכל פעולה עובדת בכל מכשיר.
+אי אפשר להתקין את ארכיוני קוד המקור של GitHub כקובצי IPA. עיינו בהערות הגרסה למידע על מגבלות ידועות ועל היקף הבדיקות במכשירים.
 
 <a id="installation"></a>
 ## התקנה
@@ -64,7 +62,7 @@ SHA-256: `eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 <a id="updating-without-losing-your-setup"></a>
 ## עדכון בטוח
 
-- גבו קודם נתונים חשובים של אפליקציות אורחות וקראו את [הוראות השדרוג](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1).
+- גבו קודם נתונים חשובים של אפליקציות אורחות וקראו את [הערות הגרסה](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest).
 - התקינו מעל אפליקציית **LiveContainer** הקיימת והתואמת, עם **אותה זהות חתימה (חשבון Apple / Personal Team) ומזהים תואמים**.
 - שמרו את ההרחבות הנדרשות, כולל **LiveProcess**. אין למחוק את האפליקציה כשלב עדכון שגרתי.
 - IPA של SideStore עצמאי אינו תחליף ל-IPA המשולב של LiveContainer.
@@ -87,6 +85,10 @@ SHA-256: `eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 ## פיתוח
 
 המאגר מכיל סקריפטים לבנייה, טלאים ובדיקות לאפליקציה המשולבת ולתלויות שלה.
+
+הבנייה מתבססת על [קובץ ה־IPA המקורי של v6.0.1](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa) ([הערות הגרסה המקורית](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)). ערך ה־SHA-256 הבא מיועד רק לבדיקת הקובץ המקורי לפני החלת התיקונים.
+
+`eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 
 - [תיעוד](docs/README.md)
 - [מדריך בנייה ובדיקות](ci/README.md)

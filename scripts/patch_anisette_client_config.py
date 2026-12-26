@@ -210,7 +210,7 @@ BRIDGE_METHODS = r'''    // LC_ANISETTE_CLIENT_CONFIG_V1: the service owns its p
         guard pending.isEmpty else { throw LCAnisetteClientConfigError.busy }
         RefreshHandler.shared.v3_stopService()
         disconnected()
-        guard await RefreshHandler.shared.lc_waitForAnisetteClientMaintenanceRetirement() else {
+        guard try await RefreshHandler.shared.v3_waitForRetiredServiceExit() else {
             throw LCAnisetteClientConfigError.serviceUnavailable
         }
         // Cancellation before publishing this request is harmless. Once published,
@@ -277,21 +277,6 @@ CONNECTION_FINISH_NEW = """        // A read may have entered before maintenance
         // while an earlier launch retired. Recheck immediately before launching.
         try V3ServiceBridge.shared.lcCheckAnisetteClientMaintenanceAccess(owner: lcAnisetteMaintenanceOwner)
         try await service.ensureConnected()"""
-RETIREMENT_HELPER = """    // LC_ANISETTE_CLIENT_CONFIG_V1: late launch callbacks can still create a
-    // process after cancellation. Both that callback and the old PID must settle
-    // before a request for the replacement process is published.
-    func lc_waitForAnisetteClientMaintenanceRetirement() async -> Bool {
-        let until = Date().addingTimeInterval(3)
-        while Date() < until &&
-            (retiringRequestPending != nil || (retiringPID > 0 && getpgid(retiringPID) > 0)) {
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            if Task.isCancelled { return false }
-        }
-        return retiringRequestPending == nil &&
-            (retiringPID <= 0 || getpgid(retiringPID) <= 0) && sideStorePid == 0
-    }
-
-"""
 
 
 def replace_once(text: str, old: str, new: str, label: str) -> str:
@@ -304,11 +289,14 @@ def patch_repository(root: Path) -> bool:
     paths = [HOOKS_REL, BRIDGE_REL, SHELL_REL]
     original = {rel: (root / rel).read_text(encoding="utf-8") for rel in paths}
     hooks, bridge, shell = (original[rel] for rel in paths)
+    if ("func v3_waitForRetiredServiceExit(timeout: TimeInterval = 3) async throws -> Bool" not in bridge or
+            "static NSDictionary *LCLocalKeychainMigrationMarker(void)" not in hooks):
+        raise ValueError("Apply the current signing state reset patch before Anisette client configuration")
     if any(MARKER in text for text in original.values()):
         complete = (HOOK_HELPERS in hooks and
                     "LCPerformRequestedAnisetteClientMaintenance(container);" in hooks and
                     SWIFT_SUPPORT in bridge and BRIDGE_METHODS in bridge and
-                    CONNECTION_NEW in bridge and CONNECTION_FINISH_NEW in bridge and RETIREMENT_HELPER in bridge and
+                    CONNECTION_NEW in bridge and CONNECTION_FINISH_NEW in bridge and
                     SHELL_ADDITIONS in shell and ROW_NEW in shell)
         if not complete:
             raise ValueError("Partial Anisette client configuration patch; use pristine pinned inputs")
@@ -321,7 +309,7 @@ def patch_repository(root: Path) -> bool:
     bridge = replace_once(bridge, anchor, SWIFT_SUPPORT + anchor, "host support")
     anchor = "    public func resetEmbeddedSigningState(fullReset: Bool,"
     bridge = replace_once(bridge, anchor, BRIDGE_METHODS + anchor, "host bridge")
-    bridge = replace_once(bridge, CONNECTION_OLD, RETIREMENT_HELPER + CONNECTION_NEW, "connection admission")
+    bridge = replace_once(bridge, CONNECTION_OLD, CONNECTION_NEW, "connection admission")
     bridge = replace_once(bridge, CONNECTION_FINISH_OLD, CONNECTION_FINISH_NEW, "connection recheck")
     shell = replace_once(shell, ROW_OLD, ROW_NEW, "settings entry")
     shell = replace_once(shell, SHELL_INSERT_ANCHOR, SHELL_ADDITIONS + "\n" + SHELL_INSERT_ANCHOR, "settings view")

@@ -27,6 +27,7 @@ FIXTURE_HOOKS = (
 
 FIXTURE_SIDESTORE = (
     "@MainActor\nclass RefreshHandler: NSObject {\n"
+    + patch.CONNECT_OLD + "\n" + patch.RECONNECT_OLD + "\n"
     + patch.STOP_SERVICE_OLD
     + "}\n\n@MainActor\npublic final class V3ServiceBridge {\n"
     + patch.BRIDGE_OLD
@@ -130,7 +131,6 @@ class SigningStateResetPatchTests(unittest.TestCase):
         self.assertLess(reset.index("removeItemAtURL:requestURL"), reset.index("SecItemDelete("))
         # Reset deletes carry no access group, so they reach every group the service can use.
         self.assertNotIn("kSecAttrAccessGroup", reset)
-        # Duplicated copies are removed on every start, before any requested reset.
         prepare = hooks[hooks.index("static void LCPrepareEmbeddedSideStoreKeychain(void) {"):]
         # Migrate first, then keep SideStore device-local, then act on a reset request.
         self.assertLess(prepare.index("LCMigrateSynchronizableKeychainItems();"),
@@ -156,9 +156,9 @@ class SigningStateResetPatchTests(unittest.TestCase):
         bridge = bridge[bridge.index("public func resetEmbeddedSigningState("):]
         self.assertIn('appendingPathComponent("Documents/SideStore", isDirectory: true)', bridge)
         self.assertIn("guard !isMutating else", bridge)
-        sequence = ["guard !isMutating else", "write(to: requestURL", "RefreshHandler.shared.v3_stopService()",
-                    "await RefreshHandler.shared.v3_waitForRetiredServiceExit()", "whileStopped()",
-                    "try await connect()", 'result["requestID"] as? String == requestID']
+        sequence = ["guard !isMutating else", "activeMutation = requestID", "handler.v3_stopService()",
+                    "guard try await handler.v3_waitForRetiredServiceExit()", "write(to: requestURL", "whileStopped()",
+                    "try await self.connect()", 'result["requestID"] as? String == requestID']
         positions = [bridge.index(step) for step in sequence]
         self.assertEqual(positions, sorted(positions))
 
@@ -173,6 +173,8 @@ class SigningStateResetPatchTests(unittest.TestCase):
         self.assertIn('("com.kdt.livecontainer.pending-certificate", "pending-create-v1")', settings)
         self.assertIn("await MainActor.run {", settings)
         self.assertIn("isPresented: $lcSideStoreResetShown", settings)
+        self.assertIn("failed = !outcome.complete", settings)
+        self.assertIn("status != errSecSuccess && status != errSecItemNotFound", settings)
         self.assertNotIn('print("wtf', settings)
 
     def test_signin_reset_is_offered_only_after_a_failed_storage_check(self):
@@ -185,15 +187,148 @@ class SigningStateResetPatchTests(unittest.TestCase):
         self.assertEqual(check.count("lcSavedSigningStateCheckFailed = !confirmed || provisioningRecoveryRequiresReconciliation"), 2)
         self.assertIn("lcSavedSigningStateCheckFailed && provisioningRecoveryRequiresReconciliation", shell)
         self.assertIn("resetEmbeddedSigningState(fullReset: false)", shell)
-        self.assertIn("LCSigningStateResetCopy.isBusy(error) ? .busy : .failed", shell)
+        self.assertIn("LCSigningStateResetCopy.failureOutcome(error)", shell)
         self.assertIn("auth.lcResetSavedSigningState { status.reload() }", shell)
         # D031 is reported after the re-read, so reconciliation cannot overwrite it.
         catch = check[check.index("} catch {"):]
         self.assertLess(catch.index("await reconcile(force: true)"), catch.index("SS-SAVE-D031"))
         self.assertIn("confirmationDialog(Text(verbatim: LCSigningStateResetCopy.confirmTitle(language))", shell)
         self.assertIn("lcSigningStateResetContent // LC_SIGNING_STATE_RESET_V1", shell)
+        self.assertIn("let cleared = outcome.complete && confirmed", shell)
         self.assertIn("重置已保存的签名状态", shell)
         self.assertIn("重設已儲存的簽署狀態", shell)
+
+
+BRIDGE_HARNESS = r"""
+import Foundation
+import CoreFoundation
+
+enum V3AppLanguage { case english, simplifiedChinese, traditionalChinese }
+struct CombinedFailure: Error { let technicalDetails = "" }
+enum CombinedServiceConnection {
+    static func resolveHost(_ home: String?) throws -> URL { URL(fileURLWithPath: CommandLine.arguments[1]) }
+}
+@MainActor final class RefreshHandler {
+    static let shared = RefreshHandler()
+    var sideStorePid: Int32 = 0
+    var retiringPID: Int32 = 0
+    var launchID: UUID?
+    var retiringRequestPending: UUID?
+    func v3_stopService() {
+        precondition(signingResetRetiring)
+        precondition(!FileManager.default.fileExists(atPath: V3ServiceBridge.shared.requestURL.path))
+        retiringPID = sideStorePid
+        sideStorePid = 0
+    }
+    func checkConnection() throws {
+__GUARD__
+    }
+__RETIRE__
+}
+
+@MainActor public final class V3ServiceBridge {
+    static let shared = V3ServiceBridge()
+    var activeMutation: String?
+    var isMutating: Bool { activeMutation != nil }
+    var pending = Set<String>()
+    var mode = ""
+    var storage: URL { try! CombinedServiceConnection.resolveHost(nil).appendingPathComponent("Documents/SideStore") }
+    var requestURL: URL { storage.appendingPathComponent(".LCSigningStateResetRequestV1.plist") }
+    func disconnected() { precondition(isMutating) }
+    static func strictInt(_ value: Any?) -> Int? { value as? Int }
+    static func strictBool(_ value: Any?) -> Bool? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
+    }
+    func connect() async throws {
+        try RefreshHandler.shared.checkConnection()
+        precondition(isMutating)
+        if mode == "restartFailed" { throw CombinedFailure() }
+        let data = try Data(contentsOf: requestURL)
+        var receipt = try PropertyListSerialization.propertyList(from: data, format: nil) as! [String: Any]
+        precondition(receipt["requestID"] as? String == activeMutation)
+        try FileManager.default.removeItem(at: requestURL)
+        receipt["removed"] = ["token"]
+        receipt["failed"] = mode == "partial" ? ["appleIDPassword:-25308"] : []
+        receipt["migrated"] = [String]()
+        receipt["accountDatabaseJournalFound"] = true
+        receipt["accountDatabaseJournalCleared"] = mode != "journalFailed"
+        if mode == "missing" { receipt["failed"] = nil }
+        if mode == "scope" { receipt["scope"] = "signing" }
+        let bytes = try PropertyListSerialization.data(fromPropertyList: receipt, format: .binary, options: 0)
+        try bytes.write(to: storage.appendingPathComponent(".LCSigningStateResetResultV1.plist"))
+    }
+__BRIDGE__
+}
+__COPY__
+
+@main struct Test {
+    @MainActor static func main() async throws {
+        let bridge = V3ServiceBridge.shared
+        let handler = RefreshHandler.shared
+        for mode in ["livePID", "pendingLaunch", "race", "restartFailed", "partial",
+                     "journalFailed", "hostFailed", "missing", "scope", "success"] {
+            bridge.mode = mode
+            handler.sideStorePid = mode == "livePID" ? getpid() : 0
+            handler.retiringRequestPending = ["pendingLaunch", "race"].contains(mode) ? UUID() : nil
+            var checkedRace = false
+            if mode == "race" {
+                Task { @MainActor in
+                    precondition(bridge.isMutating && handler.signingResetRetiring)
+                    precondition(!FileManager.default.fileExists(atPath: bridge.requestURL.path))
+                    do { try handler.checkConnection(); fatalError("read admitted") }
+                    catch { precondition(LCSigningStateResetCopy.failureOutcome(error) == .busy) }
+                    do { _ = try await bridge.resetEmbeddedSigningState(fullReset: false); fatalError("reentrant") }
+                    catch { precondition(LCSigningStateResetCopy.failureOutcome(error) == .busy) }
+                    checkedRace = true
+                    handler.retiringRequestPending = nil
+                }
+            }
+            var cleaned = false
+            do {
+                let result = try await bridge.resetEmbeddedSigningState(fullReset: true) {
+                    precondition(bridge.isMutating && handler.retiringRequestPending == nil && handler.retiringPID == 0)
+                    cleaned = true
+                    return mode == "hostFailed" ? ["host.Database:513"] : []
+                }
+                precondition(["race", "success", "partial", "hostFailed", "journalFailed"].contains(mode))
+                precondition(result.complete == ["race", "success"].contains(mode))
+                let text = LCSigningStateResetCopy.nukeSummary(result, language: .simplifiedChinese)
+                precondition(text.contains("SideStore 已重置") == result.complete)
+                if mode == "partial" { precondition(text.contains("appleIDPassword:-25308")) }
+                if mode == "hostFailed" { precondition(text.contains("host.Database:513")) }
+            } catch V3ServiceBridge.SigningStateResetError.retirementTimedOut {
+                precondition(["livePID", "pendingLaunch"].contains(mode))
+                let message = LCSigningStateResetCopy.nukeFailure(
+                    V3ServiceBridge.SigningStateResetError.retirementTimedOut, language: .simplifiedChinese)
+                precondition(message.contains("尚未开始重置"))
+            } catch V3ServiceBridge.SigningStateResetError.unconfirmed {
+                precondition(["missing", "scope", "restartFailed"].contains(mode))
+            }
+            precondition(!bridge.isMutating && !handler.signingResetRetiring)
+            precondition(!FileManager.default.fileExists(atPath: bridge.requestURL.path))
+            precondition(cleaned == !["livePID", "pendingLaunch"].contains(mode))
+            precondition(checkedRace == (mode == "race"))
+        }
+    }
+}
+"""
+
+
+class SigningStateResetHostBehaviorTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("swiftc"), "requires swiftc")
+    def test_exclusive_reset_retirement_and_partial_failures(self):
+        retire = patch.STOP_SERVICE_NEW.removeprefix(patch.STOP_SERVICE_OLD).replace("TimeInterval = 3", "TimeInterval = 0.2")
+        bridge = patch.BRIDGE_NEW.removeprefix(patch.BRIDGE_OLD)
+        source = (BRIDGE_HARNESS.replace("__GUARD__", patch.CONNECT_GUARD)
+                  .replace("__RETIRE__", retire).replace("__BRIDGE__", bridge)
+                  .replace("__COPY__", patch.SHELL_STORE_NEW.removesuffix(patch.SHELL_STORE_OLD)))
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "bridge.swift"
+            binary = Path(root) / "bridge"
+            path.write_text(source, encoding="utf-8")
+            subprocess.run(["swiftc", "-parse-as-library", str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary), root], timeout=20, check=True)
 
 
 SERVICE_HARNESS = r"""
@@ -203,6 +338,7 @@ SERVICE_HARNESS = r"""
 
 static NSMutableArray<NSString *> *LCTestQueries;
 static BOOL LCTestEnumeratedSynced = NO;
+static BOOL LCTestMarkerAdded = NO;
 static NSMutableArray<NSString *> *LCTestAdds;
 static int LCTestRebinds = 0;
 void litehook_rebind_symbol(const void *header, void *replacee, void *replacement, bool (*filter)(const void *)) {
@@ -217,7 +353,8 @@ static OSStatus LCTestSecItemCopyMatching(CFDictionaryRef raw, CFTypeRef *result
     NSString *sync = LCTestSync(query[(__bridge id)kSecAttrSynchronizable]);
     NSString *account = query[(__bridge id)kSecAttrAccount];
     if ([account isEqual:@"migrated-v1"]) {
-        return getenv("LC_TEST_MIGRATED") && [sync isEqual:@"local"] ? errSecSuccess : errSecItemNotFound;
+        if (getenv("LC_TEST_READ_FAIL")) return errSecInteractionNotAllowed;
+        return (LCTestMarkerAdded || getenv("LC_TEST_MIGRATED")) && [sync isEqual:@"local"] ? errSecSuccess : errSecItemNotFound;
     }
     if (!account && getenv("LC_TEST_LOCKED")) return errSecInteractionNotAllowed;
     if (!getenv("LC_TEST_SYNCED")) return errSecItemNotFound;
@@ -250,6 +387,10 @@ static OSStatus LCTestSecItemAdd(CFDictionaryRef raw, CFTypeRef *result) {
     NSDictionary *attributes = (__bridge NSDictionary *)raw;
     [LCTestAdds addObject:[NSString stringWithFormat:@"%@|%@|%d", attributes[(__bridge id)kSecAttrAccount],
         LCTestSync(attributes[(__bridge id)kSecAttrSynchronizable]), attributes[(__bridge id)kSecValueData] != nil]];
+    if ([attributes[(__bridge id)kSecAttrAccount] isEqual:@"migrated-v1"]) {
+        if (getenv("LC_TEST_WRITE_FAIL")) return errSecInteractionNotAllowed;
+        LCTestMarkerAdded = YES;
+    }
     return errSecSuccess;
 }
 #define SecItemAdd LCTestSecItemAdd
@@ -281,7 +422,7 @@ static OSStatus LCTestSecItemDelete(CFDictionaryRef raw) {
 }
 - (id)objectForKey:(NSString *)key { return self.values[key]; }
 - (void)removeObjectForKey:(NSString *)key { [self.values removeObjectForKey:key]; }
-- (BOOL)synchronize { return YES; }
+- (BOOL)synchronize { return !getenv("LC_TEST_DEFAULTS_FAIL"); }
 @end
 #define NSUserDefaults LCTestDefaults
 
@@ -341,7 +482,7 @@ class SigningStateResetServiceBehaviorTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def run_service(self, request: dict | bytes | None, synced: bool = False, migrated: bool = False,
-                    locked: bool = False):
+                    locked: bool = False, failure: str = ""):
         with tempfile.TemporaryDirectory() as home:
             request_path = Path(home) / ".LCSigningStateResetRequestV1.plist"
             if isinstance(request, dict):
@@ -350,6 +491,8 @@ class SigningStateResetServiceBehaviorTests(unittest.TestCase):
                 request_path.write_bytes(request)
             env = {"HOME": home, **({"LC_TEST_SYNCED": "1"} if synced else {}),
                    **({"LC_TEST_MIGRATED": "1"} if migrated else {}), **({"LC_TEST_LOCKED": "1"} if locked else {})}
+            if failure:
+                env["LC_TEST_" + failure + "_FAIL"] = "1"
             output = subprocess.run([str(self.binary)], env=env, capture_output=True,
                                     text=True, check=True).stdout
             result_path = Path(home) / ".LCSigningStateResetResultV1.plist"
@@ -380,13 +523,32 @@ class SigningStateResetServiceBehaviorTests(unittest.TestCase):
         self.assertIn("com.kdt.livecontainer|identifier|local|0", report["queries"])
         self.assertIn("com.kdt.livecontainer|adiPb|local|0", report["queries"])
 
+    def test_marker_errors_prevent_copy_and_reset(self):
+        for failure in ("READ", "WRITE"):
+            with self.subTest(failure=failure):
+                report, result, left = self.run_service(
+                    {"version": 1, "requestID": "r-6", "scope": "full"}, synced=True, failure=failure)
+                self.assertFalse(left)
+                self.assertEqual(report["enumeratedSynced"], failure == "WRITE")
+                self.assertTrue(all(item == "migrated-v1|local|1" for item in report["adds"]))
+                self.assertTrue(report["journalLeft"])
+                self.assertEqual(report["queries"], [])
+                self.assertEqual(report["rebinds"], 4)
+                self.assertEqual(result["failed"], ["migrationMarker:-25308"])
+                self.assertFalse(result["accountDatabaseJournalCleared"])
+
+    def test_failed_journal_persistence_is_not_clearance(self):
+        _, result, _ = self.run_service(
+            {"version": 1, "requestID": "r-7", "scope": "signing"}, failure="DEFAULTS")
+        self.assertFalse(result["accountDatabaseJournalCleared"])
+
     def test_synchronizable_items_get_device_local_copies(self):
         report, result, _ = self.run_service(None, synced=True)
         self.assertIsNone(result)
         self.assertTrue(report["enumeratedSynced"])
         # Copied as device-local items with their data; existing local copies, journals,
         # unsettled markers and other services are skipped. Nothing synchronizable is deleted.
-        # The pass is then recorded with a device-local marker.
+        # Only the process which owns the marker copies data.
         self.assertEqual(sorted(report["adds"]), ["LCSharedCertificateCommitV1|local|1", "migrated-v1|local|1",
                                                   "signingCertificate|local|1"])
         self.assertEqual(report["queries"], [])
@@ -420,7 +582,9 @@ class SigningStateResetServiceBehaviorTests(unittest.TestCase):
         self.assertEqual(len(report["queries"]), 10)
 
     def test_no_or_malformed_request_changes_nothing(self):
-        for request in (None, {"version": 2, "requestID": "r-3"}, {"version": 1}, b"not a plist"):
+        for request in (None, {"version": 2, "requestID": "r-3"}, {"version": 1},
+                        {"version": True, "requestID": "r-3", "scope": "signing"},
+                        {"version": 1, "requestID": "r-3", "scope": "unknown"}, b"not a plist"):
             report, result, request_left = self.run_service(request)
             self.assertEqual(report["queries"], [], request)
             self.assertTrue(report["journalLeft"], request)

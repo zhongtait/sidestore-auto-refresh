@@ -14,13 +14,11 @@ This is not an official [LiveContainer](https://github.com/LiveContainer/LiveCon
 <a id="verification-status"></a>
 ## Download
 
-**[Download v6.0.1 IPA](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa)** · [Release notes and limitations](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)
+**[Latest patched release](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
 
-File: `LiveContainer-SideStore-v6.0.1.ipa`
+Under **Assets**, download `LiveContainer-SideStore-v6.0.1.ipa`. Before installing, compare its SHA-256 with the value on that release page or in the corresponding GitHub Actions build summary. Each new release has a tag for its source commit.
 
-SHA-256: `eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
-
-GitHub source archives are not installable IPAs. Verify the filename and checksum, not just the displayed app version. Read the release notes for exact-build verification and known limitations; a successful build is not proof that every device flow works.
+GitHub’s source archives contain code only. Check the release notes for known limitations and the extent of device testing.
 
 <a id="installation"></a>
 ## Install
@@ -64,7 +62,7 @@ After initial setup, the computer should not need to remain connected for the su
 <a id="updating-without-losing-your-setup"></a>
 ## Update safely
 
-- Back up important guest data first and read the [release upgrade notes](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1).
+- Back up important guest data first and read the [release notes](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest).
 - Install over the matching existing **LiveContainer** app using the **same signing identity (Apple Account / Personal Team) and matching identifiers**.
 - Keep required extensions, including **LiveProcess**. Do not delete the app first as a routine update step.
 - A standalone SideStore IPA is not a replacement for the combined LiveContainer IPA.
@@ -87,6 +85,10 @@ Report the build, device/iOS version, failing action, and a minimal redacted err
 ## Development
 
 This repository maintains build scripts, patches, and tests for the combined app and its dependencies.
+
+The build uses the [upstream v6.0.1 IPA](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa) as its base ([upstream release notes](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)). The following SHA-256 applies only to that unpatched input.
+
+`eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 
 - [Documentation](docs/README.md)
 - [Build and test guide](ci/README.md)

@@ -170,6 +170,10 @@ static NSString *LCResetLocalAnisetteClientADI(void) {
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)journal, NULL);
     if (status == errSecSuccess) return @"keychainRecoveryPending";
     if (status != errSecItemNotFound) return @"keychainReadFailed";
+    // A later first migration could restore the original synchronized blob.
+    // This narrow reset must not create the marker or skip migration for other items.
+    status = SecItemCopyMatching((__bridge CFDictionaryRef)LCLocalKeychainMigrationMarker(), NULL);
+    if (status != errSecSuccess) return @"keychainReadFailed";
     NSDictionary *blob = LCAnisetteClientLocalItemQuery(@"adiPb");
     status = SecItemDelete((__bridge CFDictionaryRef)blob);
     if (status != errSecSuccess && status != errSecItemNotFound) return @"keychainDeleteFailed";

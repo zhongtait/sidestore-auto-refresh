@@ -14,13 +14,11 @@
 <a id="verification-status"></a>
 ## 下載
 
-**[下載 v6.0.1 IPA](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa)** · [版本說明與限制](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)
+**[下載本儲存庫最新修補版](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
 
-檔案：`LiveContainer-SideStore-v6.0.1.ipa`
+在發行頁面的 **Assets** 下下載 `LiveContainer-SideStore-v6.0.1.ipa`。安裝前，請核對該頁面或對應的 GitHub Actions 建置摘要中的 SHA-256。每個新版本都有獨立標籤，指向建置時使用的原始碼提交。
 
-SHA-256：`eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
-
-GitHub 原始碼壓縮檔不是可安裝的 IPA。請核對檔名和校驗值，不要只看 App 內顯示的版本。特定建置版本的驗證範圍和已知限制請見版本說明；建置成功不代表所有實機流程均已通過驗證。
+GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解已知限制和實機測試範圍。
 
 <a id="installation"></a>
 ## 安裝
@@ -64,7 +62,7 @@ GitHub 原始碼壓縮檔不是可安裝的 IPA。請核對檔名和校驗值，
 <a id="updating-without-losing-your-setup"></a>
 ## 安全更新
 
-- 先備份重要的客體 App 資料，並閱讀[升級說明](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)。
+- 先備份重要的客體 App 資料，並閱讀[版本說明](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)。
 - 使用**相同的簽署身分（Apple Account / Personal Team）和相符的識別碼**，覆蓋安裝到對應的現有 **LiveContainer** App。
 - 保留必要的延伸功能，包括 **LiveProcess**。不要把刪除舊 App 當成一般更新步驟。
 - 獨立 SideStore IPA 不能代替合併版 LiveContainer IPA。
@@ -87,6 +85,10 @@ GitHub 原始碼壓縮檔不是可安裝的 IPA。請核對檔名和校驗值，
 ## 開發
 
 本儲存庫維護合併 App 及其相依元件所需的建置指令碼、修補程式和測試。
+
+建置使用[上游 v6.0.1 原版 IPA](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa) 作為基礎（[上游版本說明](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)）。以下 SHA-256 僅供核對建置前的原版檔案。
+
+`eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 
 - [文件](docs/README.md)
 - [建置與測試指南](ci/README.md)

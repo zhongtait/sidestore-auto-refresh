@@ -8,9 +8,8 @@ Fixes the silent deadlock when background refresh is interrupted or expired by i
 3. Updates accept() in V3UnifiedShell so valid recovery evidence marks the host connected and
    shows the recovery reconciliation banner. It still reports the snapshot as not applied,
    so callers never treat recovery-only evidence as a full status snapshot.
-4. Reconciles a lost refresh automatically. The service accepts this only after its owner
-   was lost (native timeout or service restart), so no refresh is still running; an
-   automatic refresh may resume afterwards without a manual device check.
+4. Reconciles a lost service lease automatically. An unresolved installation still
+   pauses refresh until its own results settle or the user checks the device.
 5. A planned service restart during that reconciliation still marks the host disconnected,
    but its expected interruption is not presented as an error.
 """
@@ -209,21 +208,28 @@ RECONCILE_NEW = """    @Published private(set) var isAutoReconcilingLostRefresh 
     private func clearReconciledRefreshState(runID: String) {
         unresolvedRefreshRecoveryRunID = nil
         updateLocalHostRecoveryHold()
-        let uncertainKey = "liveContainerAutoRefreshUncertainMutationRunID"
-        if let defaults = V3SharedAppGroup.sharedUserDefaults(),
-           defaults.string(forKey: uncertainKey) == runID {
-            defaults.removeObject(forKey: uncertainKey)
-        }
+        // Releasing the service lease says nothing about an installation that
+        // may already have started. Recheck its evidence after reconnecting.
         V3ServiceBridge.shared.retireReconciledRefreshService(runID: runID)
     }
 
     func reconcileLostRefreshAfterDeviceCheck() {
-        guard let runID = unresolvedRefreshRecoveryRunID, !isAutoReconcilingLostRefresh else { return }
+        guard let runID = unresolvedRefreshRecoveryRunID else { return }
+        reconcileLostRefresh(runID: runID, manual: true)
+    }
+
+    private func reconcileLostRefresh(runID: String, manual: Bool) {
+        guard !isAutoReconcilingLostRefresh else { return }
         isAutoReconcilingLostRefresh = true
         Task { @MainActor in
+            defer { isAutoReconcilingLostRefresh = false }
+            guard unresolvedRefreshRecoveryRunID == runID else { return }
             do {
                 let reply = try await V3ServiceBridge.shared.request(operation: "refreshAdmissionReconcile",
                     target: runID, payload: ["userConfirmed": true])
+                // A newer snapshot can replace the lost run while this request
+                // is in flight. Its service and recovery hold belong to that run.
+                guard unresolvedRefreshRecoveryRunID == runID else { return }
                 guard reply["runID"] as? String == runID,
                       V3ServiceBridge.strictBool(reply["released"]) == true,
                       V3ServiceBridge.strictBool(reply["reconciled"]) == true else {
@@ -231,39 +237,13 @@ RECONCILE_NEW = """    @Published private(set) var isAutoReconcilingLostRefresh 
                         code: .staleResult, id: runID, retryable: false)
                 }
                 clearReconciledRefreshState(runID: runID)
-                notice = "The refresh hold was cleared after your device check."
+                if manual { notice = "The refresh hold was cleared after your device check." }
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 try? await V3ServiceBridge.shared.connect()
-                isAutoReconcilingLostRefresh = false
                 reload()
             } catch {
-                isAutoReconcilingLostRefresh = false
+                guard manual, unresolvedRefreshRecoveryRunID == runID else { return }
                 self.error = "SideStore could not clear the refresh hold. Reconnect and try again." + "\\nError ID: SS-VERIFY-D003"
-            }
-        }
-    }
-
-    private func autoReconcileLostRefresh(runID: String) {
-        guard !isAutoReconcilingLostRefresh else { return }
-        isAutoReconcilingLostRefresh = true
-        Task { @MainActor in
-            do {
-                let reply = try await V3ServiceBridge.shared.request(operation: "refreshAdmissionReconcile",
-                    target: runID, payload: ["userConfirmed": true])
-                guard reply["runID"] as? String == runID,
-                      V3ServiceBridge.strictBool(reply["released"]) == true,
-                      V3ServiceBridge.strictBool(reply["reconciled"]) == true else {
-                    isAutoReconcilingLostRefresh = false
-                    return
-                }
-                clearReconciledRefreshState(runID: runID)
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                try? await V3ServiceBridge.shared.connect()
-                isAutoReconcilingLostRefresh = false
-                reload()
-            } catch {
-                // If silent auto-reconcile fails, unresolvedRefreshRecoveryRunID remains for manual retry
-                isAutoReconcilingLostRefresh = false
             }
         }
     }"""
@@ -319,7 +299,7 @@ AUTO_RECONCILE_OBSERVE_OLD_1 = """            if ownerLost { unresolvedRefreshRe
 
 AUTO_RECONCILE_OBSERVE_NEW_1 = """            if ownerLost {
                 unresolvedRefreshRecoveryRunID = runID
-                autoReconcileLostRefresh(runID: runID)
+                reconcileLostRefresh(runID: runID, manual: false)
             }
             foundValidEvidence = true"""
 
@@ -329,7 +309,7 @@ AUTO_RECONCILE_OBSERVE_OLD_2 = """            unresolvedRefreshRecoveryRunID = o
 AUTO_RECONCILE_OBSERVE_NEW_2 = """            unresolvedRefreshRecoveryRunID = ownerLost ? runID : nil
             foundValidEvidence = true
             if ownerLost {
-                autoReconcileLostRefresh(runID: runID)
+                reconcileLostRefresh(runID: runID, manual: false)
             }"""
 
 CLEAR_STALE_UNCERTAIN_OLD = """        let locallyUnresolved = unresolvedOperationRecovery != nil ||
@@ -337,18 +317,24 @@ CLEAR_STALE_UNCERTAIN_OLD = """        let locallyUnresolved = unresolvedOperati
             unresolvedDirectRecovery != nil
         V3ServiceBridge.shared.setHostRecoveryHold(recoveryHold || locallyUnresolved)"""
 
-CLEAR_STALE_UNCERTAIN_NEW = """        let locallyUnresolved = unresolvedOperationRecovery != nil ||
-            unresolvedRefreshRecoveryRunID != nil || unresolvedRecoveryJournalUnreadable ||
-            unresolvedDirectRecovery != nil
-        V3ServiceBridge.shared.setHostRecoveryHold(recoveryHold || locallyUnresolved)
-        if !recoveryHold && !locallyUnresolved,
-           let defaults = V3SharedAppGroup.sharedUserDefaults(),
-           defaults.string(forKey: "liveContainerAutoRefreshActiveRunID") == nil,
-           !defaults.bool(forKey: "liveContainerAutoRefreshHostHandoff"),
-           defaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID") != nil {
-            defaults.removeObject(forKey: "liveContainerAutoRefreshUncertainMutationRunID")
-            LiveContainerAutoRefreshScheduler.schedule()
-        }"""
+CLEAR_STALE_UNCERTAIN_NEW = CLEAR_STALE_UNCERTAIN_OLD + """
+        // An idle status snapshot only tells us the service is available.
+        // Require the same per-run evidence as the native completion callback.
+        let uncertainKey = "liveContainerAutoRefreshUncertainMutationRunID"
+        guard !locallyUnresolved, V3ServiceBridge.strictBool(snapshot["recoveryHold"]) == false,
+              V3ServiceBridge.strictBool(snapshot["busy"]) == false,
+              V3ServiceBridge.strictBool(snapshot["activeMutation"]) == false,
+              let defaults = V3SharedAppGroup.sharedUserDefaults(),
+              let runID = defaults.string(forKey: uncertainKey),
+              defaults.string(forKey: "liveContainerAutoRefreshActiveRunID") == nil,
+              defaults.object(forKey: V3DirectRefreshRunClaimPolicy.defaultsKey) == nil,
+              !defaults.bool(forKey: "liveContainerAutoRefreshHostHandoff"),
+              let manifest = defaults.dictionary(forKey: "liveContainerAutoRefreshVerification"),
+              manifest["host_handoff"] as? Bool != true,
+              V3RefreshEvidencePolicy.canClearUncertainty(manifest, runID: runID),
+              defaults.string(forKey: uncertainKey) == runID else { return }
+        defaults.removeObject(forKey: uncertainKey)
+        LiveContainerAutoRefreshScheduler.schedule()"""
 
 
 def replace_once(text: str, old: str, new: str, label: str) -> str:

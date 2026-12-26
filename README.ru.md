@@ -14,13 +14,11 @@
 <a id="verification-status"></a>
 ## Скачать
 
-**[Скачать IPA v6.0.1](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa)** · [Примечания к выпуску и ограничения](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)
+**[Последняя сборка с патчами](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
 
-Файл: `LiveContainer-SideStore-v6.0.1.ipa`
+В разделе **Assets** скачайте `LiveContainer-SideStore-v6.0.1.ipa`. Перед установкой сверьте SHA-256 со значением на странице выпуска или в сводке соответствующей сборки GitHub Actions. У каждого нового выпуска есть отдельный тег, указывающий на коммит сборки.
 
-SHA-256: `eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
-
-Архивы исходного кода GitHub нельзя установить как IPA. Проверяйте имя файла и контрольную сумму, а не только версию в приложении. Объём проверки конкретной сборки и ограничения указаны в примечаниях к выпуску. Успешная сборка не доказывает работу всех сценариев на устройстве.
+Архивы исходного кода GitHub нельзя установить как IPA. Известные ограничения и сведения о тестировании на устройствах ищите в примечаниях к выпуску.
 
 <a id="installation"></a>
 ## Установка
@@ -64,7 +62,7 @@ SHA-256: `eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 <a id="updating-without-losing-your-setup"></a>
 ## Безопасное обновление версии
 
-- Сначала сохраните резервную копию важных данных гостевых приложений и прочитайте [инструкции по обновлению](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1).
+- Сначала сохраните резервную копию важных данных гостевых приложений и прочитайте [примечания к выпуску](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest).
 - Устанавливайте поверх соответствующего существующего **LiveContainer**, используя **ту же идентичность подписи (Apple Account / Personal Team) и совпадающие идентификаторы**.
 - Сохраните необходимые расширения, включая **LiveProcess**. Не удаляйте приложение перед обычным обновлением.
 - Отдельный IPA SideStore не заменяет объединённый IPA LiveContainer.
@@ -87,6 +85,10 @@ SHA-256: `eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 ## Разработка
 
 Репозиторий содержит сценарии сборки, патчи и тесты объединённого приложения и его зависимостей.
+
+Для сборки используется [исходный IPA v6.0.1](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa) ([описание исходного выпуска](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.1)). Указанная ниже сумма SHA-256 относится только к файлу до применения патчей.
+
+`eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3`
 
 - [Документация](docs/README.md)
 - [Сборка и тестирование](ci/README.md)

@@ -136,19 +136,19 @@ static NSDictionary *LCLocalKeychainMigrationMarker(void) {
     };
 }
 
-static void LCMarkLocalKeychainMigrated(void) {
+static OSStatus LCMarkLocalKeychainMigrated(void) {
     NSMutableDictionary *marker = [LCLocalKeychainMigrationMarker() mutableCopy];
     marker[(__bridge id)kSecValueData] = [@"1" dataUsingEncoding:NSUTF8StringEncoding];
     marker[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
-    SecItemAdd((__bridge CFDictionaryRef)marker, NULL);
+    return SecItemAdd((__bridge CFDictionaryRef)marker, NULL);
 }
 
 // Gives this device its own copy of every settled synchronizable item it does not have yet.
 // Synchronizable originals are never deleted: the deletion would reach the other devices.
 static NSArray<NSString *> *LCMigrateSynchronizableKeychainItems(void) {
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)LCLocalKeychainMigrationMarker(), NULL) == errSecSuccess) {
-        return @[];
-    }
+    // An unreadable marker may already exist. Do not enumerate or copy in that case.
+    OSStatus markerStatus = SecItemCopyMatching((__bridge CFDictionaryRef)LCLocalKeychainMigrationMarker(), NULL);
+    if (markerStatus != errSecItemNotFound) return @[];
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrSynchronizable: (__bridge id)kCFBooleanTrue,
@@ -164,7 +164,9 @@ static NSArray<NSString *> *LCMigrateSynchronizableKeychainItems(void) {
     }
     // Anything else (a locked Keychain, for one) is tried again on the next start.
     if (status != errSecSuccess || ![items isKindOfClass:NSArray.class]) return @[];
-    BOOL locked = NO;
+    // Stage reads while the Keychain is available. A failed marker write must not
+    // leave an unmarked copy that could be brought back after a later sign-out.
+    NSMutableArray<NSDictionary *> *copies = [NSMutableArray array];
     // In-flight transaction state belongs to the device that wrote it.
     NSSet<NSString *> *journals = [NSSet setWithArray:@[@"LCSharedAuthenticationTransactionV1",
         @"LCSharedCertificateTransactionV1", @"LCAnisetteIdentityRecoveryV1"]];
@@ -185,7 +187,9 @@ static NSArray<NSString *> *LCMigrateSynchronizableKeychainItems(void) {
             (__bridge id)kSecAttrAccessGroup: group,
             (__bridge id)kSecAttrSynchronizable: (__bridge id)kCFBooleanFalse,
         };
-        if (SecItemCopyMatching((__bridge CFDictionaryRef)local, NULL) != errSecItemNotFound) continue;
+        status = SecItemCopyMatching((__bridge CFDictionaryRef)local, NULL);
+        if (status == errSecSuccess) continue;
+        if (status != errSecItemNotFound) return @[];
         NSMutableDictionary *fetch = [local mutableCopy];
         fetch[(__bridge id)kSecAttrSynchronizable] = (__bridge id)kCFBooleanTrue;
         fetch[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
@@ -193,17 +197,21 @@ static NSArray<NSString *> *LCMigrateSynchronizableKeychainItems(void) {
         CFTypeRef rawData = NULL;
         status = SecItemCopyMatching((__bridge CFDictionaryRef)fetch, &rawData);
         NSData *data = CFBridgingRelease(rawData);
-        if (status == errSecInteractionNotAllowed) locked = YES;
-        if (status != errSecSuccess || ![data isKindOfClass:NSData.class]) continue;
+        if (status == errSecItemNotFound) continue;
+        if (status != errSecSuccess || ![data isKindOfClass:NSData.class]) return @[];
         if ([markers containsObject:account] && ![settledMarkers containsObject:data]) continue;
         NSMutableDictionary *add = [local mutableCopy];
         add[(__bridge id)kSecValueData] = data;
         add[(__bridge id)kSecAttrAccessible] = item[(__bridge id)kSecAttrAccessible] ?: (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
+        [copies addObject:add];
+    }
+    // Only the process which created the marker owns the one-time copy.
+    if (LCMarkLocalKeychainMigrated() != errSecSuccess) return @[];
+    for (NSDictionary *add in copies) {
+        NSString *account = add[(__bridge id)kSecAttrAccount];
         status = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
-        if (status == errSecInteractionNotAllowed) locked = YES;
         [migrated addObject:[NSString stringWithFormat:@"%@:%d", account, (int)status]];
     }
-    if (!locked) LCMarkLocalKeychainMigrated();
     return migrated;
 }
 
@@ -237,13 +245,27 @@ static void LCPerformRequestedSigningStateReset(NSString *container, NSArray<NSS
         return;
     }
     NSString *requestID = [request[@"requestID"] isKindOfClass:NSString.class] ? request[@"requestID"] : nil;
-    if (![request[@"version"] isEqual:@1] || requestID.length == 0) {
+    id version = request[@"version"];
+    if (![version isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)version) == CFBooleanGetTypeID() ||
+        CFNumberIsFloatType((__bridge CFNumberRef)version) || ![version isEqual:@1] || requestID.length == 0 ||
+        !([request[@"scope"] isEqual:@"full"] || [request[@"scope"] isEqual:@"signing"])) {
         NSLog(@"[LC_SIGNING_RESET] malformed request ignored");
         return;
     }
     BOOL fullReset = [request[@"scope"] isEqual:@"full"];
     // A reset must stay: synchronizable copies are not brought back on a later start.
-    LCMarkLocalKeychainMigrated();
+    OSStatus marker = SecItemCopyMatching((__bridge CFDictionaryRef)LCLocalKeychainMigrationMarker(), NULL);
+    if (marker == errSecItemNotFound) marker = LCMarkLocalKeychainMigrated();
+    NSURL *resultURL = [NSURL fileURLWithPath:[container stringByAppendingPathComponent:LCSigningStateResetResultName]];
+    if (marker != errSecSuccess && marker != errSecDuplicateItem) {
+        NSDictionary *failure = @{
+            @"version": @1, @"requestID": requestID, @"scope": request[@"scope"],
+            @"removed": @[], @"failed": @[[NSString stringWithFormat:@"migrationMarker:%d", (int)marker]],
+            @"migrated": migrated, @"accountDatabaseJournalFound": @NO, @"accountDatabaseJournalCleared": @NO,
+        };
+        [failure writeToURL:resultURL error:nil];
+        return;
+    }
     NSMutableArray<NSString *> *accounts = [NSMutableArray arrayWithArray:@[
         @"LCSharedAuthenticationTransactionV1", @"LCSharedCertificateTransactionV1",
         @"LCAnisetteIdentityRecoveryV1", @"LCSharedKeychainReadyV1", @"LCSharedCertificateCommitV1",
@@ -274,15 +296,13 @@ static void LCPerformRequestedSigningStateReset(NSString *container, NSArray<NSS
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     BOOL accountJournalFound = [defaults objectForKey:accountJournalKey] != nil;
     [defaults removeObjectForKey:accountJournalKey];
-    [defaults synchronize];
-    BOOL accountJournalCleared = [defaults objectForKey:accountJournalKey] == nil;
+    BOOL accountJournalCleared = [defaults synchronize] && [defaults objectForKey:accountJournalKey] == nil;
     NSDictionary *result = @{
         @"version": @1, @"requestID": requestID, @"scope": fullReset ? @"full" : @"signing",
         @"removed": removed, @"failed": failed, @"migrated": migrated,
         @"accountDatabaseJournalFound": @(accountJournalFound),
         @"accountDatabaseJournalCleared": @(accountJournalCleared),
     };
-    NSURL *resultURL = [NSURL fileURLWithPath:[container stringByAppendingPathComponent:LCSigningStateResetResultName]];
     [result writeToURL:resultURL error:nil];
     NSLog(@"[LC_SIGNING_RESET] scope=%@ removed=%@ failed=%@ account_journal_found=%d account_journal_cleared=%d",
           fullReset ? @"full" : @"signing", [removed componentsJoinedByString:@","],
@@ -320,14 +340,28 @@ STOP_SERVICE_OLD = """    func v3_stopService() {
     }
 """
 
-STOP_SERVICE_NEW = STOP_SERVICE_OLD + """    // LC_SIGNING_STATE_RESET_V1: a reset request must be consumed by a fresh process,
-    // so give the stopped one a chance to exit before anything else runs.
-    func v3_waitForRetiredServiceExit(timeout: TimeInterval = 3) async {
-        let until = Date().addingTimeInterval(timeout)
-        while retiringPID > 0 && getpgid(retiringPID) > 0 && Date() < until {
-            try? await Task.sleep(nanoseconds: 50_000_000)
+RETIREMENT_HELPER = """    // A late launch callback can still spawn a database owner.
+    func v3_waitForRetiredServiceExit(timeout: TimeInterval = 3) async throws -> Bool {
+        let until = ProcessInfo.processInfo.systemUptime + timeout
+        while true {
+            try Task.checkCancellation()
+            let exited = retiringPID <= 0 || (getpgid(retiringPID) == -1 && errno == ESRCH)
+            if retiringRequestPending == nil && exited {
+                return launchID == nil && sideStorePid == 0
+            }
+            guard ProcessInfo.processInfo.systemUptime < until else { return false }
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
     }
+"""
+
+STOP_SERVICE_NEW = STOP_SERVICE_OLD + """    // LC_SIGNING_STATE_RESET_V1
+    fileprivate var signingResetRetiring = false
+""" + RETIREMENT_HELPER
+
+CONNECT_OLD = """        // A cancelled begin-request may still call back with a newly launched process."""
+RECONNECT_OLD = """        if service.isReady && (sideStorePid <= 0 || getpgid(sideStorePid) <= 0) { service.stop() }"""
+CONNECT_GUARD = """        guard !signingResetRetiring else { throw V3ServiceBridge.SigningStateResetError.busy }
 """
 
 BRIDGE_OLD = """    public func retireReconciledRefreshService(runID: String) {
@@ -349,6 +383,7 @@ BRIDGE_NEW = BRIDGE_OLD + """
         public let migratedItems: [String]
         public let accountDatabaseJournalFound: Bool
         public let accountDatabaseJournalCleared: Bool
+        public var complete: Bool { failedItems.isEmpty && accountDatabaseJournalCleared }
 
         public var technicalSummary: String {
             "signing_reset removed=" + (removedItems.isEmpty ? "none" : removedItems.joined(separator: ",")) +
@@ -359,11 +394,18 @@ BRIDGE_NEW = BRIDGE_OLD + """
         }
     }
 
+    public enum SigningStateResetError: Error { case busy, retirementTimedOut, unconfirmed }
+
     public func resetEmbeddedSigningState(fullReset: Bool,
-                                          whileStopped: () -> Void = {}) async throws -> SigningStateResetOutcome {
+                                          whileStopped: () -> [String] = { [] }) async throws -> SigningStateResetOutcome {
         let requestID = UUID().uuidString
-        guard !isMutating else {
-            throw CombinedFailure(operation: "signingReset", stage: .command, code: .busy, id: requestID, retryable: true)
+        guard !isMutating else { throw SigningStateResetError.busy }
+        let handler = RefreshHandler.shared
+        activeMutation = requestID
+        handler.signingResetRetiring = true
+        defer {
+            handler.signingResetRetiring = false
+            if activeMutation == requestID { activeMutation = nil }
         }
         let home = getenv("LC_HOME_PATH").flatMap { String(validatingUTF8: $0) }
         let storage = try CombinedServiceConnection.resolveHost(home)
@@ -371,42 +413,58 @@ BRIDGE_NEW = BRIDGE_OLD + """
         let requestURL = storage.appendingPathComponent(".LCSigningStateResetRequestV1.plist")
         let resultURL = storage.appendingPathComponent(".LCSigningStateResetResultV1.plist")
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: resultURL)
-        let request: [String: Any] = ["version": 1, "requestID": requestID, "scope": fullReset ? "full" : "signing"]
-        try PropertyListSerialization.data(fromPropertyList: request, format: .binary, options: 0)
-            .write(to: requestURL, options: .atomic)
+        guard !FileManager.default.fileExists(atPath: requestURL.path) else { throw SigningStateResetError.unconfirmed }
         // Let in-flight reads such as status snapshots finish instead of failing them.
         let quietUntil = Date().addingTimeInterval(3)
         while !pending.isEmpty && Date() < quietUntil {
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
-        RefreshHandler.shared.v3_stopService()
+        guard pending.isEmpty else { throw SigningStateResetError.busy }
+        try Task.checkCancellation()
+        handler.v3_stopService()
         disconnected()
-        await RefreshHandler.shared.v3_waitForRetiredServiceExit()
-        whileStopped()
-        var attempt = 0
-        while true {
-            do {
-                try await connect()
-                break
-            } catch {
-                attempt += 1
-                guard attempt < 3 else { throw error }
-                try await Task.sleep(nanoseconds: 500_000_000)
+        guard try await handler.v3_waitForRetiredServiceExit() else { throw SigningStateResetError.retirementTimedOut }
+        try Task.checkCancellation()
+        let scope = fullReset ? "full" : "signing"
+        let request: [String: Any] = ["version": 1, "requestID": requestID, "scope": scope]
+        let encoded = try PropertyListSerialization.data(fromPropertyList: request, format: .binary, options: 0)
+        try? FileManager.default.removeItem(at: resultURL)
+        try encoded.write(to: requestURL, options: .atomic)
+        defer {
+            // Do not leave a failed launch's unconsumed request for an unrelated restart.
+            if let data = try? Data(contentsOf: requestURL), data == encoded {
+                try? FileManager.default.removeItem(at: requestURL)
             }
         }
+        let hostFailures = whileStopped()
+        handler.signingResetRetiring = false
+        // Publication starts the irreversible part. Keep the lease through the
+        // receipt check even if the caller disappears or cancels its task.
+        let restart = Task { @MainActor in
+            for attempt in 1...3 {
+                do { try await self.connect(); return true }
+                catch {
+                    if attempt == 3 || !FileManager.default.fileExists(atPath: requestURL.path) { return false }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+            return false
+        }
+        let connected = await restart.value
         guard let data = try? Data(contentsOf: resultURL),
               let result = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-              result["requestID"] as? String == requestID else {
-            throw CombinedFailure(operation: "signingReset", stage: .serviceReadiness, code: .missingResult, id: requestID)
+              Self.strictInt(result["version"]) == 1,
+              result["requestID"] as? String == requestID, result["scope"] as? String == scope,
+              let removed = result["removed"] as? [String], let failed = result["failed"] as? [String],
+              let migrated = result["migrated"] as? [String],
+              let found = Self.strictBool(result["accountDatabaseJournalFound"]),
+              let cleared = Self.strictBool(result["accountDatabaseJournalCleared"]) else {
+            throw SigningStateResetError.unconfirmed
         }
         try? FileManager.default.removeItem(at: resultURL)
         return SigningStateResetOutcome(
-            removedItems: result["removed"] as? [String] ?? [],
-            failedItems: result["failed"] as? [String] ?? [],
-            migratedItems: result["migrated"] as? [String] ?? [],
-            accountDatabaseJournalFound: result["accountDatabaseJournalFound"] as? Bool ?? false,
-            accountDatabaseJournalCleared: result["accountDatabaseJournalCleared"] as? Bool ?? false)
+            removedItems: removed, failedItems: failed + hostFailures + (connected ? [] : ["serviceRestart"]),
+            migratedItems: migrated, accountDatabaseJournalFound: found, accountDatabaseJournalCleared: cleared)
     }
 """
 
@@ -480,8 +538,11 @@ SETTINGS_NUKE_NEW = """    func nukeSideStore() async {
             let outcome = try await V3ServiceBridge.shared.resetEmbeddedSigningState(fullReset: true) {
                 let fm = FileManager.default
                 let sidestoreAppGroupURL = LCPath.lcGroupDocPath.deletingLastPathComponent()
+                var failures: [String] = []
                 for name in ["Database", "Apps"] {
-                    try? fm.removeItem(at: sidestoreAppGroupURL.appendingPathComponent(name))
+                    do { try fm.removeItem(at: sidestoreAppGroupURL.appendingPathComponent(name)) }
+                    catch let error as CocoaError where error.code == .fileNoSuchFile { continue }
+                    catch { failures.append("host.\\(name):\\((error as NSError).code)") }
                 }
                 let accounts = [
                     "appleIDEmailAddress", "appleIDPassword", "appleIDAdsid", "appleIDXcodeToken",
@@ -499,10 +560,14 @@ SETTINGS_NUKE_NEW = """    func nukeSideStore() async {
                         kSecAttrAccount as String: account,
                         kSecAttrSynchronizable as String: false,
                     ]
-                    SecItemDelete(query as CFDictionary)
+                    let status = SecItemDelete(query as CFDictionary)
+                    if status != errSecSuccess && status != errSecItemNotFound {
+                        failures.append("host.\\(account):\\(status)")
+                    }
                 }
+                return failures
             }
-            failed = false
+            failed = !outcome.complete
             report = LCSigningStateResetCopy.nukeSummary(outcome, language: language)
         } catch {
             failed = true
@@ -527,7 +592,7 @@ SHELL_STORE_NEW = """// LC_SIGNING_STATE_RESET_V1: copy for the embedded signing
 // bundle's string catalog does not contain it, so it is selected here and rendered
 // verbatim.
 enum LCSigningStateResetCopy {
-    enum Outcome: Equatable { case cleared, stillBlocked, busy, failed }
+    enum Outcome: Equatable { case cleared, stillBlocked, partial, busy, retirementTimedOut, failed }
 
     private static func pick(_ language: V3AppLanguage, _ english: String,
                              _ simplified: String, _ traditional: String) -> String {
@@ -578,13 +643,23 @@ enum LCSigningStateResetCopy {
                         "The reset ran, but SideStore still reports unverified saved state. Copy the diagnostics below and report them.",
                         "已执行重置，但 SideStore 仍报告存在未核对的保存状态。请复制下方的诊断信息反馈。",
                         "已執行重設，但 SideStore 仍回報有未核對的儲存狀態。請複製下方的診斷資訊回報。")
+        case .partial:
+            return pick(language,
+                        "Some reset steps failed. Saved sign-in or signing data may remain. Check the diagnostics before retrying.",
+                        "部分重置步骤失败，可能仍有登录或签名记录。请查看诊断信息后再试。",
+                        "部分重設步驟失敗，可能仍有登入或簽署記錄。請查看診斷資訊後再試。")
         case .busy:
             return busy(language)
+        case .retirementTimedOut:
+            return pick(language,
+                        "SideStore did not stop in time. The reset was not started. Wait for it to exit before retrying.",
+                        "SideStore 未能及时退出，尚未开始重置。请等服务退出后再试。",
+                        "SideStore 未能及時結束，尚未開始重設。請等服務結束後再試。")
         case .failed:
             return pick(language,
-                        "The reset did not finish because embedded SideStore could not be restarted. Try again, or copy the diagnostics below.",
-                        "重置未完成：内置 SideStore 无法重新启动。请重试，或复制下方的诊断信息。",
-                        "重設未完成：內建 SideStore 無法重新啟動。請重試，或複製下方的診斷資訊。")
+                        "The reset could not be confirmed. Some data may have been cleared. Check Account and Signing before retrying.",
+                        "无法确认重置结果，部分数据可能已清除。请先检查「账户与签名」，再决定是否重试。",
+                        "無法確認重設結果，部分資料可能已清除。請先檢查「帳號與簽署」，再決定是否重試。")
         }
     }
 
@@ -593,16 +668,22 @@ enum LCSigningStateResetCopy {
              "SideStore 正在执行其他操作，请等它完成后再试。", "SideStore 正在執行其他操作，請等它完成後再試。")
     }
 
-    static func isBusy(_ error: Error) -> Bool {
-        (error as? CombinedFailure).map { $0.operation == "signingReset" && $0.code == .busy } ?? false
+    static func failureOutcome(_ error: Error) -> Outcome {
+        switch error as? V3ServiceBridge.SigningStateResetError {
+        case .busy: return .busy
+        case .retirementTimedOut: return .retirementTimedOut
+        default: return .failed
+        }
     }
 
     static func technicalDetails(_ error: Error) -> String {
-        (error as? CombinedFailure)?.technicalDetails ??
+        if let reason = error as? V3ServiceBridge.SigningStateResetError { return "signing_reset_error=\\(reason)" }
+        return (error as? CombinedFailure)?.technicalDetails ??
             "signing_reset_error=\\((error as NSError).domain):\\((error as NSError).code)"
     }
 
     static func nukeSummary(_ outcome: V3ServiceBridge.SigningStateResetOutcome, language: V3AppLanguage) -> String {
+        guard outcome.complete else { return Self.outcome(.partial, language: language) + "\\n\\n" + outcome.technicalSummary }
         let count = outcome.removedItems.count
         return pick(language,
                     "SideStore was reset. Embedded SideStore restarted and cleared its saved sign-in and signing records (\\(count) Keychain items). Sign in again from Account and Signing.",
@@ -612,12 +693,7 @@ enum LCSigningStateResetCopy {
     }
 
     static func nukeFailure(_ error: Error, language: V3AppLanguage) -> String {
-        let text = isBusy(error)
-            ? busy(language)
-            : pick(language,
-                   "SideStore could not finish the reset. A saved reset request completes the next time embedded SideStore starts. Check Account and Signing, then try again if needed.",
-                   "SideStore 未能完成重置。已保存的重置请求会在内置 SideStore 下次启动时完成。请检查「账户与签名」，必要时再试一次。",
-                   "SideStore 未能完成重設。已儲存的重設請求會在內建 SideStore 下次啟動時完成。請檢查「帳號與簽署」，必要時再試一次。")
+        let text = outcome(failureOutcome(error), language: language)
         return text + "\\n\\n" + technicalDetails(error)
     }
 }
@@ -716,15 +792,15 @@ SHELL_CHECK_NEW = """    func checkProvisioningStorage() {
                     try? await Task.sleep(nanoseconds: 700_000_000)
                     confirmed = await reconcile(force: true)
                 }
-                let cleared = confirmed && !provisioningRecoveryRequiresReconciliation
+                let cleared = outcome.complete && confirmed && !provisioningRecoveryRequiresReconciliation
                 lcSavedSigningStateCheckFailed = !cleared
-                lcSigningStateResetOutcome = cleared ? .cleared : .stillBlocked
+                lcSigningStateResetOutcome = outcome.complete ? (cleared ? .cleared : .stillBlocked) : .partial
                 message = ""
                 provisioningTechnical = cleared ? "" : outcome.technicalSummary
             } catch {
                 let technical = LCSigningStateResetCopy.technicalDetails(error)
                 _ = await reconcile(force: true)
-                lcSigningStateResetOutcome = LCSigningStateResetCopy.isBusy(error) ? .busy : .failed
+                lcSigningStateResetOutcome = LCSigningStateResetCopy.failureOutcome(error)
                 provisioningTechnical = technical
             }
         }
@@ -827,6 +903,8 @@ PATCHES = (
     )),
     (SIDESTORE_REL, "public func resetEmbeddedSigningState(", (
         (STOP_SERVICE_OLD, STOP_SERVICE_NEW, "RefreshHandler.v3_stopService in SideStore.swift"),
+        (CONNECT_OLD, CONNECT_GUARD + CONNECT_OLD, "reset connection admission"),
+        (RECONNECT_OLD, CONNECT_GUARD + RECONNECT_OLD, "reset connection recheck"),
         (BRIDGE_OLD, BRIDGE_NEW, "V3ServiceBridge.retireReconciledRefreshService in SideStore.swift"),
     )),
     (SETTINGS_REL, "resetEmbeddedSigningState(fullReset: true)", (

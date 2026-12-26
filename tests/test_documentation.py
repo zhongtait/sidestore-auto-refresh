@@ -12,6 +12,16 @@ GUIDES = [ROOT / name for name in
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_download_sections_point_to_the_patched_release(self):
+        for path in GUIDES:
+            text = path.read_text()
+            download = text.split('<a id="verification-status">', 1)[1].split('<a id="installation">', 1)[0]
+            self.assertIn('https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)', download, path.name)
+            self.assertIn(f'LiveContainer-SideStore-{EXPECTED_RELEASE}.ipa', download, path.name)
+            self.assertIn('SHA-256', download, path.name)
+            self.assertNotIn('NRG-Wardog/', download, path.name)
+            self.assertNotRegex(download, r'[a-f0-9]{64}', path.name)
+
     def test_current_guides_select_one_matching_release_asset(self):
         english = GUIDES[0].read_text()
         releases = re.findall(r'releases/download/(v\d+\.\d+\.\d+)/LiveContainer-SideStore-(v\d+\.\d+\.\d+)\.ipa', english)
