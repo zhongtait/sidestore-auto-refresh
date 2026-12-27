@@ -1,4 +1,4 @@
-// LC_REFRESH_DASHBOARD_V2
+// LC_REFRESH_DASHBOARD_V3
 // Inserted into V3UnifiedShell.swift alongside the original setup policy and account links.
 private extension V3UnifiedTabs {
     // Recovery actions and the Apps URL handler can also request the Sources tab.
@@ -29,12 +29,6 @@ private extension V3UnifiedTabs {
                 V3SourcesView(sourceOpenRequestLedger: $sourceOpenRequestLedger)
                     .tabItem { Label("Sources", systemImage: "books.vertical") }.tag(LCTabIdentifier.sources)
             }
-            NavigationView {
-                LCEmbeddedSideStoreRefreshView(route: $status.refreshRoute)
-                    .id(status.refreshRoute.id)
-            }
-            .navigationViewStyle(StackNavigationViewStyle())
-            .tabItem { Label("Refresh", systemImage: "arrow.clockwise.circle.fill") }.tag(LCTabIdentifier.refresh)
             LCSettingsView(showSources: $showSources)
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(LCTabIdentifier.settings)
         }
@@ -48,9 +42,6 @@ private extension V3UnifiedTabs {
         .onChange(of: showSources) { if $0 { showSourcesHint = false } }
         .onChange(of: sharedModel.selectedTab) { tab in
             if tab != .settings && tab != .sources { showSourcesHint = false }
-            if tab != .refresh && status.refreshRoute.app != nil {
-                status.refreshRoute = LCRefreshRoute()
-            }
         }
         .onChange(of: refreshActivity.health) { _ in status.reload(manual: false) }
         .onChange(of: refreshActivity.activeRun) { id in
@@ -259,6 +250,14 @@ private struct V3HomeView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // Keep the link outside lazy rows so URLs also work when Home is scrolled.
+            .background {
+                NavigationLink(isActive: $status.refreshPresented) {
+                    V3RefreshDetailView(status: status, initialRoute: status.refreshRoute)
+                        .id(status.refreshRoute.id)
+                } label: { EmptyView() }
+                .hidden()
+            }
             .navigationTitle(Text(verbatim: V3AppLanguage.resolve(dateLocale.identifier).ui("Home")))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

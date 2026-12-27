@@ -9,7 +9,7 @@ struct LCRefreshRoute {
         apps.filter { $0.isActive && !$0.isHost && !$0.identifier.isEmpty }
     }
 
-    // The service may replace its snapshot between opening the tab and tapping.
+    // The service may replace its snapshot between opening the page and tapping.
     // Never turn a vanished selection into a batch request.
     func selectedApp(in apps: [V3SideStoreApp]) -> V3SideStoreApp? {
         guard let app, !app.isHost, !app.identifier.isEmpty,

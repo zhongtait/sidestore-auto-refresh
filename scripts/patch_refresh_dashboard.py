@@ -12,9 +12,10 @@ import sys
 from textwrap import dedent, indent
 
 
-MARKER = "LC_REFRESH_DASHBOARD_V2"
+MARKER = "LC_REFRESH_DASHBOARD_V3"
 VIEWS = Path("LiveContainerSwiftUI/Views")
 SHARED = VIEWS.parent / "Utilities/Shared.swift"
+MULTITASK = Path("MultitaskSupport/AppSceneViewController.m")
 SHELL = VIEWS / "V3UnifiedShell.swift"
 APP_LIST = VIEWS / "AppList/LCAppListView.swift"
 REFRESH = VIEWS / "Settings/LCEmbeddedSideStoreRefreshView.swift"
@@ -200,36 +201,59 @@ def patch_refresh_controls(shell: str) -> str:
     store = "final class V3SideStoreStatusStore: ObservableObject {"
     shell = replace(shell, store, store + "\n    let manualRefresh = LCManualRefresh()")
     shell = replace(shell, "destination: AnyView(V3RefreshDetailView())",
-                    r"destination: AnyView(V3RefreshDetailView().environment(\.v3StatusStore, status))")
+                    "destination: AnyView(V3RefreshDetailView(status: status))")
 
-    # The assistant owns a local route so it cannot inherit an app selection
-    # or history editing state from the tab underneath its sheet.
+    # Each push owns its selection. The presenter above the tabs still owns the run.
     shell = replace(shell, """struct V3RefreshDetailView: View {
     var body: some View {
         LCEmbeddedSideStoreRefreshView()""", """struct V3RefreshDetailView: View {
-    @State private var route = LCRefreshRoute()
+    let status: V3SideStoreStatusStore
+    @State private var route: LCRefreshRoute
+
+    init(status: V3SideStoreStatusStore, initialRoute: LCRefreshRoute = LCRefreshRoute()) {
+        self.status = status
+        _route = State(initialValue: initialRoute)
+    }
+
     var body: some View {
-        LCEmbeddedSideStoreRefreshView(route: $route)""")
+        LCEmbeddedSideStoreRefreshView(route: $route)
+            .environment(\\.v3StatusStore, status)""")
     shell = replace(shell, """    @Published var refreshTarget: String?
     @Published var refreshPresented = false""", """    @Published var refreshRoute = LCRefreshRoute()
+    @Published var refreshPresented = false
 
-    func openRefresh(on model: SharedModel, page: LCRefreshRoute.Page = .schedule, app: V3SideStoreApp? = nil) {
+    func openRefresh(on model: SharedModel, page: LCRefreshRoute.Page = .schedule,
+                     app: V3SideStoreApp? = nil) {
         refreshRoute = LCRefreshRoute(page: page, app: app)
-        model.selectedTab = .refresh
+        model.selectedTab = .home
+        refreshPresented = true
     }""")
     shell = replace(shell, '''            case "refresh":
                 sharedModel.selectedTab = .home
                 status.refreshPresented = true''', '''            case "refresh":
                 status.openRefresh(on: sharedModel)
                 return''')
+    # Menus require a Button. The containing card performs the push in Apps.
+    shell = replace(shell, '''struct V3AppActions: View {
+    @EnvironmentObject private var status: V3SideStoreStatusStore
+    @EnvironmentObject private var sharedModel: SharedModel
+    let app: V3SideStoreApp''', '''struct V3AppActions: View {
+    @EnvironmentObject private var status: V3SideStoreStatusStore
+    let app: V3SideStoreApp
+    var openRefresh: (() -> Void)? = nil''')
     shell = replace(shell, '''        Button("Refresh") {
             sharedModel.selectedTab = .home
             status.refreshTarget = app.isHost ? nil : app.identifier
             status.refreshPresented = true
-        }''', '''        Button(LocalizedStringKey(app.isHost ? "Refresh All" : "Refresh")) {
-            status.openRefresh(on: sharedModel, app: app.isHost ? nil : app)
-        }
-        .disabled(!app.isActive)''')
+        }''', '''        let refreshTitle = LocalizedStringKey(app.isHost ? "Refresh All" : "Refresh")
+        if let openRefresh {
+            Button(refreshTitle, action: openRefresh).disabled(!app.isActive)
+        } else {
+            NavigationLink {
+                V3RefreshDetailView(status: status, initialRoute: LCRefreshRoute(app: app.isHost ? nil : app))
+            } label: { Text(refreshTitle) }
+            .disabled(!app.isActive)
+        }''')
     selected = region(shell, "struct V3TargetedRefreshSection: View {", "struct V3OperationSheet: View {")
     return replace(shell, selected, "")
 
@@ -578,7 +602,7 @@ def patch_settings(settings: str, home: str) -> str:
             + "\n" + hub + "\n" + INTERFACE_COPY.read_text(encoding="utf-8"))
 
 
-REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V2
+REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V3
             Section {
                 lastResult
                 refreshAction
@@ -722,8 +746,21 @@ def patch_refresh(view: str) -> str:
                     .font(.caption).foregroundColor(.secondary)''')
 
 
+def patch_return_control(source: str) -> str:
+    style = (UI / "GuestReturnStyle.m").read_text(encoding="utf-8")
+    anchor = "@interface LCReturnControl : UIView"
+    source = replace(source, anchor, f"// {MARKER}\n{style}\n{anchor}")
+    start = '    [self.button setImage:[UIImage systemImageNamed:self.collapsed ?'
+    return replace(source, region(source, start, "    self.button.bounds = CGRectMake(0, 0, 44, 44);"),
+                   "").replace(
+        "    self.button.bounds = CGRectMake(0, 0, 44, 44);",
+        """    self.button.bounds = CGRectMake(0, 0, 44, 44);
+    LCStyleGuestReturn(self.button, self.collapsed, self.position.x < 0.5, customColors);""", 1)
+
+
 def patch_repository(target_dir: Path) -> bool:
-    sources = {path: (target_dir / path).read_text(encoding="utf-8") for path in (SHELL, REFRESH, SETTINGS, APP_LIST, SHARED)}
+    sources = {path: (target_dir / path).read_text(encoding="utf-8")
+               for path in (SHELL, REFRESH, SETTINGS, APP_LIST, MULTITASK)}
     if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
         if all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V2" in sources[SETTINGS]:
             return False
@@ -731,8 +768,7 @@ def patch_repository(target_dir: Path) -> bool:
 
     home = region(sources[SHELL], "struct V3HomeServiceHeader: View {", "// V3_UNIFIED_SHELL_V1_END")
     patched = {
-        SHARED: replace(sources[SHARED], "public enum LCTabIdentifier: Hashable {\n    case home",
-                        f"public enum LCTabIdentifier: Hashable {{\n    case refresh // {MARKER}\n    case home"),
+        MULTITASK: patch_return_control(sources[MULTITASK]),
         SHELL: patch_shell(sources[SHELL], home),
         APP_LIST: patch_app_list(sources[APP_LIST]),
         REFRESH: patch_refresh(sources[REFRESH]),

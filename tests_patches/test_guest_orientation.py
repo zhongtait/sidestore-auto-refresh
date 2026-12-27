@@ -172,6 +172,11 @@ class GuestOrientationPatchTests(unittest.TestCase):
         for selector in ("makeKeyAndVisible", "makeKeyWindow", "resignKeyWindow", "setHidden:"):
             self.assertNotIn(f"safeSwizzle(UIWindow.class, @selector({selector})", hooks_content)
         self.assertIn("if (!NSUserDefaults.isSideStore) {", hooks_content)
+        self.assertIn("LCStyleGuestReturn(", hooks_content)
+        self.assertIn("static void LCInstallDirectGuestReturnStyle(void)", hooks_content)
+        self.assertIn("if (!NSUserDefaults.isLiveProcess) LCInstallDirectGuestReturnStyle();", hooks_content)
+        self.assertIn("LCGuestReturnSurface(BOOL collapsed, BOOL left)", hooks_content)
+        self.assertIn("UIImageSymbolConfiguration", hooks_content)
         self.assertIn("LCDelegateSupportedOrientations(self.delegate, self, window, &delegateMask)", hooks_content)
         self.assertIn("[self hook_setAutorotates:autorotates forceUpdateInterfaceOrientation:force];", hooks_content)
         self.assertIn("return NSUserDefaults.isLiveProcess ? UIInterfaceOrientationUnknown : LCOrientationLock;", hooks_content)

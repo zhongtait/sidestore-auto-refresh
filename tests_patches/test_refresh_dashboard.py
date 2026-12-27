@@ -54,7 +54,7 @@ def refresh_types(shell, support):
 class RefreshDashboardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.original = {path: pinned(path) for path in {*VIEWS, dashboard.SHARED, *launch.PATCHES, signing.HOOKS_REL}}
+        cls.original = {path: pinned(path) for path in {*VIEWS, dashboard.SHARED, dashboard.MULTITASK, *launch.PATCHES, signing.HOOKS_REL}}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -74,6 +74,9 @@ class RefreshDashboardTests(unittest.TestCase):
         shell, manager, settings, apps = self.views()
         self.assertFalse(dashboard.patch_repository(self.root))
         self.assertEqual(self.views(), [shell, manager, settings, apps])
+        return_source = (self.root / dashboard.MULTITASK).read_text()
+        self.assertIn("LCStyleGuestReturn(self.button, self.collapsed", return_source)
+        self.assertIn("44, 44", return_source)
 
         self.assertIn(declaration(old_shell, "static func completionInputs("), shell)
         self.assertIn(declaration(old_shell, "private func monitorRun("), shell)
@@ -108,12 +111,18 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("openApps(.guests)", home)
         self.assertNotIn("LiveContainerAutoRefreshRunNow", home)
         self.assertNotIn("LiveContainerAutoRefreshRunNow", apps)
-        self.assertNotIn("refreshPresented", shell)
         self.assertNotIn("refreshTarget", shell)
-        self.assertEqual(shell.count(".tag(LCTabIdentifier.refresh)"), 1)
-        self.assertIn("LCEmbeddedSideStoreRefreshView(route: $status.refreshRoute)", shell)
+        self.assertNotIn(".tag(LCTabIdentifier.refresh)", shell)
+        self.assertEqual(sum(shell.count(".tag(LCTabIdentifier." + tab + ")") for tab in ["home", "apps", "sources", "settings"]), 4)
+        self.assertIn("NavigationLink(isActive: $status.refreshPresented)", shell)
+        self.assertNotIn("LCEmbeddedSideStoreRefreshView(route: $status.refreshRoute)", shell)
+        self.assertIn("V3RefreshDetailView(status: status, initialRoute: status.refreshRoute)", shell)
         self.assertIn("LCEmbeddedSideStoreRefreshView(route: $route)", declaration(shell, "struct V3RefreshDetailView:"))
-        self.assertIn("status.openRefresh(on: sharedModel, app: app.isHost ? nil : app)", shell)
+        self.assertIn("func openRefresh(on model: SharedModel", shell)
+        self.assertIn("refreshPresented = true", shell)
+        self.assertNotIn("case refresh", (self.root / dashboard.SHARED).read_text())
+        self.assertIn("V3RefreshDetailView(status: status, initialRoute: LCRefreshRoute(app: app.isHost ? nil : app))", shell)
+        self.assertIn("V3AppActions(app: app, openRefresh: { showRefresh = true })", shell)
         self.assertIn("page: .history", home)
         self.assertIn("page: .schedule", home)
         self.assertIn("if route.page == .history", manager)
@@ -165,7 +174,7 @@ class RefreshDashboardTests(unittest.TestCase):
                     "Technical details", "Sign-in diagnostics", "Retry Provisioning", "Test Refresh"):
             self.assertIn(catalog[key]["localizations"]["zh-Hans"]["stringUnit"]["value"], guide)
         for path in ("设置 → 账户与签名 → 使用 Apple ID 登录", "设置 → 外观与语言 → 显示源",
-                     "刷新 → 选择单个应用", "取消选择", "刷新 → 计划 → 后台调度诊断"):
+                     "应用 → 已侧载", "首页 → 历史记录", "首页 → 计划 → 后台调度诊断"):
             self.assertIn(path, guide)
 
     def test_guide_diagnostics_match_the_retained_service_and_shell(self):
@@ -206,7 +215,7 @@ class RefreshDashboardTests(unittest.TestCase):
         original = self.views()[-1]
         dashboard.patch_repository(self.root)
         shell, _, _, apps = self.views()
-        for signature in ("func authenticateUser()", "func handleURL(url :", "func onAppear()"):
+        for signature in ("func authenticateUser()", "func onAppear()"):
             self.assertIn(declaration(original, signature), apps)
         hidden = 'if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding")'
         expected = declaration(original, hidden)
@@ -222,7 +231,7 @@ class RefreshDashboardTests(unittest.TestCase):
             self.assertEqual(original.count(action), apps.count(action))
         self.assertIn("Array(repeating: GridItem(.flexible()", declaration(apps, "private var gridColumns:"))
         self.assertIn("count: 4", declaration(apps, "private var gridColumns:"))
-        self.assertIn("V3AppActions(app: app)", declaration(shell, "private struct LCSideloadedCard:"))
+        self.assertIn("V3AppActions(app: app, openRefresh: { showRefresh = true })", declaration(shell, "private struct LCSideloadedCard:"))
         self.assertIn("V3SideStoreAppDetail(identifier: app.identifier)", shell)
         self.assertEqual(shell.count('status.perform("refreshApp",'), 1)
         # Pre-library dashboards and partially applied updates cannot be mistaken for current ones.
@@ -263,7 +272,7 @@ class RefreshDashboardTests(unittest.TestCase):
         targets = r"\b(?:LC|V3)\w+View\(\)"
         self.assertCountEqual(re.findall(targets, before), re.findall(targets, after) + ["LCEmbeddedSideStoreRefreshView()"])
         hub = declaration(settings, "var settingsHub: some View")
-        self.assertIn("sideStoreStatus.openRefresh(on: sharedModel)", hub)
+        self.assertIn("V3RefreshDetailView(status: sideStoreStatus)", hub)
         self.assertIn("V3ConnectionView().environmentObject(sideStoreStatus)", hub)
         for title in ("refreshGroupTitle", "appsGroupTitle", "behaviorTitle", "interfaceTitle"):
             self.assertIn("displayLanguage." + title, hub)
@@ -296,7 +305,7 @@ class RefreshDashboardTests(unittest.TestCase):
         shell, manager, _, _ = self.views()
         source = self.root / "tabs.swift"
         source.write_text("import Foundation\n"
-                          + declaration((self.root / dashboard.SHARED).read_text(), "public enum LCTabIdentifier:") + "\n"
+                          + declaration(pinned(dashboard.SHARED), "public enum LCTabIdentifier:") + "\n"
                           + declaration(manager, "struct LCRefreshRoute") + "\n"
                           + declaration(manager, "private enum LCRefreshResultStyle") + "\n"
                           + TAB_HARNESS.replace("/*selection*/", declaration(shell, "var visibleTab: LCTabIdentifier"))
@@ -356,6 +365,7 @@ final class SharedModel { var selectedTab = LCTabIdentifier.home }
 struct Tabs {
     final class Requests {
         var refreshRoute = LCRefreshRoute()
+        var refreshPresented = false
         /*openRefresh*/
         var requests: [String?] = []
         func requestSourceForm(prefilledURL: String?) { requests.append(prefilledURL) }
@@ -384,14 +394,14 @@ let choices = LCRefreshRoute.choices(in: [app, .init(identifier: "host", isHost:
 precondition(choices.map(\.identifier) == ["one"])
 tabs.status.openRefresh(on: tabs.sharedModel, app: app)
 let route = tabs.status.refreshRoute
-precondition(tabs.visibleTab == .refresh && route.page == .schedule)
+precondition(tabs.visibleTab == .home && tabs.status.refreshPresented && route.page == .schedule)
 precondition(route.selectedApp(in: [app])?.identifier == "one")
 precondition(route.selectedApp(in: []) == nil && route.app != nil)
 precondition(route.selectedApp(in: [.init(identifier: "one", isHost: true)]) == nil)
 precondition(route.selectedApp(in: [.init(identifier: "one", bundleID: "changed")]) == nil)
 precondition(route.selectedApp(in: [.init(identifier: "one", isActive: false)])?.isActive == false)
 tabs.open(URL(string: "livecontainer://refresh")!)
-precondition(tabs.visibleTab == .refresh && tabs.status.refreshRoute.app == nil)
+precondition(tabs.visibleTab == .home && tabs.status.refreshPresented && tabs.status.refreshRoute.app == nil)
 precondition(tabs.status.refreshRoute.id != route.id)
 tabs.status.openRefresh(on: tabs.sharedModel, page: .history)
 precondition(tabs.status.refreshRoute.page == .history && tabs.status.refreshRoute.app == nil)

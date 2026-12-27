@@ -1,4 +1,4 @@
-// LC_REFRESH_DASHBOARD_V2
+// LC_REFRESH_DASHBOARD_V3
 private extension LCAppListView {
     var displayLanguage: V3AppLanguage { .resolve(selectedDisplayLocale.identifier) }
 

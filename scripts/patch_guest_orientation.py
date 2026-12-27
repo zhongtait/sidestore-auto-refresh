@@ -24,6 +24,7 @@ MARKER = "LC_GUEST_ORIENTATION_DYNAMIC_V1"
 
 UIKIT_PRIVATE_REL = Path("LiveContainer/UIKitPrivate.h")
 GUEST_HOOKS_REL = Path("TweakLoader/UIKit+GuestHooks.m")
+UI = Path(__file__).with_name("ui")
 
 UIKIT_PRIVATE_OLD = """@interface UIWindow (private)
 - (void)setAutorotates:(BOOL)autorotates forceUpdateInterfaceOrientation:(BOOL)force;
@@ -332,6 +333,7 @@ INIT_HOOKS_NEW = """    swizzle(UIScene.class, @selector(openURL:options:complet
     // embedded SideStore service has no UI, and window scene hooks stay with
     // hook_setDelegate: so they are never exchanged twice.
     if (!NSUserDefaults.isSideStore) {
+        if (!NSUserDefaults.isLiveProcess) LCInstallDirectGuestReturnStyle();
         safeSwizzle(UIWindow.class, @selector(setAutorotates:forceUpdateInterfaceOrientation:), @selector(hook_setAutorotates:forceUpdateInterfaceOrientation:));
 
         LCWrapOwnSupportedOrientations(UIViewController.class);
@@ -691,7 +693,10 @@ def patch_uikit_guest_hooks(live_root: Path) -> None:
     anchor_top = "BOOL launchURLProcessed = NO;\n"
     if anchor_top not in text:
         die("top state anchor not found in UIKit+GuestHooks.m")
-    text = replace_once(text, anchor_top, anchor_top + "\n" + ORIENTATION_HELPERS + "\n", "orientation helpers injection")
+    style = (UI / "GuestReturnStyle.m").read_text(encoding="utf-8")
+    direct = (UI / "DirectGuestReturn.m").read_text(encoding="utf-8")
+    helpers = "\n".join((anchor_top, style, direct, ORIENTATION_HELPERS, ""))
+    text = replace_once(text, anchor_top, helpers, "orientation and return control helpers")
 
     # 2. Insert swizzle registration in UIKitGuestHooksInit() and remove duplicate static lock swizzles
     text = replace_once(text, INIT_HOOKS_OLD, INIT_HOOKS_NEW, "init hooks swizzling registration")
@@ -727,6 +732,9 @@ def verify(live_root: Path) -> None:
     if hooks_content.count(MARKER) != 3:
         die("UIKit+GuestHooks.m does not have exactly 3 marker occurrences")
     for symbol in (
+        "static void LCStyleGuestReturn(",
+        "static void LCInstallDirectGuestReturnStyle(void)",
+        "if (!NSUserDefaults.isLiveProcess) LCInstallDirectGuestReturnStyle();",
         "LCApplyDynamicOrientation",
         "LCWrapOwnSupportedOrientations",
         "LCDelegateSupportedOrientations",

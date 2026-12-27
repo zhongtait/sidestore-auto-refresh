@@ -190,6 +190,7 @@ private struct LCSideloadedCard: View {
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
     @State private var confirmAll = false
+    @State private var showRefresh = false
     let app: V3SideStoreApp
     let validity: LCAppValidity
     let enabled: Bool
@@ -243,6 +244,12 @@ private struct LCSideloadedCard: View {
         .padding(.horizontal, 14).padding(.vertical, 13)
         .background(RoundedRectangle(cornerRadius: 21, style: .continuous)
             .fill(cardColor.opacity(validity.urgent ? 0.14 : 0.11)))
+        .background {
+            NavigationLink(isActive: $showRefresh) {
+                V3RefreshDetailView(status: status, initialRoute: LCRefreshRoute(app: app.isHost ? nil : app))
+            } label: { EmptyView() }
+            .hidden()
+        }
         .alert("Refresh All Apps", isPresented: $confirmAll) {
             Button("Refresh All") { requestRefresh(confirmed: true) }
             Button("Cancel", role: .cancel) {}
@@ -277,7 +284,7 @@ private struct LCSideloadedCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu { V3AppActions(app: app) }
+        .contextMenu { V3AppActions(app: app, openRefresh: { showRefresh = true }) }
     }
 
     private var name: some View {

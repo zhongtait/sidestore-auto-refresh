@@ -53,24 +53,24 @@ extension V3AppLanguage {
     func setupHelp(_ message: String) -> String? {
         switch message {
         case "No verified result yet. Check Refresh Manager for progress.\nError ID: SS-VERIFY-D046":
-            return copy("No verified result yet. Open Refresh → History to check progress.",
-                        "续签尚未验证。请到「刷新 → 历史记录」查看进度。",
-                        "續簽尚未驗證。請到「重新整理 → 歷史記錄」查看進度。",
+            return copy("No verified result yet. Open Home → History to check progress.",
+                        "续签尚未验证。请到「首页 → 历史记录」查看进度。",
+                        "續簽尚未驗證。請到「首頁 → 歷史記錄」查看進度。",
                         "עדיין אין תוצאה מאומתת. בדקו את ההתקדמות בהיסטוריית הרענון.",
                         "Подтверждения пока нет. Проверьте историю обновлений.")
                 + "\n" + V3Localization.string("Error ID:", language: self) + " SS-VERIFY-D046"
         case "Check Refresh Manager, then try Test Refresh again.",
              "Check Refresh Manager before starting another Test Refresh.":
-            return copy("Check Refresh → History before running Test Refresh again.",
-                        "再次测试刷新前，请先查看「刷新 → 历史记录」。",
-                        "再次測試重新整理前，請先查看「重新整理 → 歷史記錄」。",
+            return copy("Check Home → History before running Test Refresh again.",
+                        "再次测试刷新前，请先查看「首页 → 历史记录」。",
+                        "再次測試重新整理前，請先查看「首頁 → 歷史記錄」。",
                         "בדקו את היסטוריית הרענון לפני בדיקת רענון נוספת.",
                         "Перед повторной проверкой откройте историю обновлений.")
         case "Open Refresh Manager to inspect this run, then try Test Refresh again. Copy Diagnostics if the result remains unclear.",
              "Open Refresh Manager to reconcile the run, then run Test Refresh again. Copy Diagnostics if the result remains missing.":
-            return copy("Check the last run under Refresh and resolve any pending result before testing again. Copy Diagnostics if still unclear.",
-                        "先在「刷新」核对上次任务，处理待确认的结果后再测试。仍无法确认时，请复制诊断信息。",
-                        "先在「重新整理」核對上次工作，處理待確認的結果後再測試。仍無法確認時，請複製診斷資訊。",
+            return copy("Check the last run in Home → History and resolve any pending result before testing again. Copy Diagnostics if still unclear.",
+                        "先在「首页 → 历史记录」核对上次任务，处理待确认的结果后再测试。仍无法确认时，请复制诊断信息。",
+                        "先在「首頁 → 歷史記錄」核對上次工作，處理待確認的結果後再測試。仍無法確認時，請複製診斷資訊。",
                         "בדקו את התוצאה הקודמת במסך הרענון לפני בדיקה נוספת. אם התוצאה עדיין לא ברורה, העתיקו את נתוני האבחון.",
                         "Проверьте прошлый запуск в разделе обновления. Уточните результат перед новой проверкой. Если он по-прежнему неясен, скопируйте диагностику.")
         default: return nil
@@ -275,8 +275,8 @@ private extension LCSettingsView {
             } label: {
                 row(Text("Connection"), icon: "network", color: .blue)
             }
-            Button {
-                sideStoreStatus.openRefresh(on: sharedModel)
+            NavigationLink {
+                V3RefreshDetailView(status: sideStoreStatus)
             } label: {
                 row(Text("Refresh, Schedule and History"), icon: "clock.arrow.circlepath", color: .indigo)
             }
