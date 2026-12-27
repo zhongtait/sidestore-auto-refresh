@@ -1,4 +1,4 @@
-// LC_SETTINGS_HUB_V2
+// LC_SETTINGS_HUB_V3
 // The packaged host keeps its original string catalog.
 extension V3AppLanguage {
     private func copy(_ english: String, _ simplified: String, _ traditional: String,
@@ -32,13 +32,6 @@ extension V3AppLanguage {
     }
     var behaviorTitle: String {
         copy("App Behavior & Privacy", "应用行为与隐私", "應用程式行為與隱私", "התנהגות ופרטיות", "Поведение и приватность")
-    }
-    var returnHelp: String {
-        copy("Tap the edge tab to show Return. Press and hold Return, then choose Collapse Return Button. Turn off custom colors to restore system colors.",
-             "轻点边缘标签展开返回按钮。长按按钮，选择「收起返回按钮」。关闭自定义颜色可恢复系统配色。",
-             "點一下邊緣標籤展開返回按鈕。長按按鈕，選擇「收起返回按鈕」。關閉自訂顏色可恢復系統配色。",
-             "להצגת כפתור החזרה הקישו על הלשונית בקצה המסך. לחצו לחיצה ממושכת ובחרו בכיווץ כפתור החזרה. כבו צבעים מותאמים כדי לשחזר את צבעי המערכת.",
-             "Нажмите на вкладку у края экрана, чтобы показать кнопку возврата. Удерживайте кнопку и выберите «Свернуть кнопку возврата». Отключите свои цвета для возврата к системным.")
     }
     var fullResetWarning: String {
         copy("This deletes the SideStore database, Apps folder and saved sign-in and signing data on this device. This cannot be undone.",
@@ -296,6 +289,11 @@ private extension LCSettingsView {
                  color: .orange, value: displayLanguage.nativeName) {
                 V3LanguageSettingsSection()
                 appearance
+            }
+            NavigationLink {
+                LCGuestReturnSettings()
+            } label: {
+                row(Text(verbatim: displayLanguage.ui("Guest Controls")), icon: "chevron.backward.circle", color: .blue)
             }
         } header: {
             Text(verbatim: displayLanguage.appsGroupTitle)

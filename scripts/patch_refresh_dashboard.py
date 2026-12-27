@@ -550,7 +550,7 @@ def patch_settings(settings: str, home: str) -> str:
     blocks = {
         "CERTIFICATE_CONTROLS": region(native["certificates"], "                        if !certificateDataFound {",
                                        "                    } header: {"),
-        "APPEARANCE": native["appearance"] + "\n" + native["controls"],
+        "APPEARANCE": native["appearance"],
         "DATA_MANAGEMENT": native["storage"] + "\n" + native["notifications"],
         "RUNTIME": native["runtime"],
         "BEHAVIOR": native["behavior"],
@@ -593,11 +593,14 @@ def patch_settings(settings: str, home: str) -> str:
                   '''Text(verbatim: displayLanguage.ui(tab == .apps ? "Apps" : tab.displayName)).tag(tab)
                 }
             } label: { Text(verbatim: displayLanguage.ui("Default Launch Screen")) }''')
-    hub = replace(hub, 'Toggle("Start Collapsed", isOn: $returnStartsCollapsed)',
-                  'Toggle(isOn: $returnStartsCollapsed) { Text(verbatim: displayLanguage.ui("Start Collapsed")) }')
-    hub = replace(hub, 'Text("Guest Controls")', 'Text(verbatim: displayLanguage.ui("Guest Controls"))')
-    help_text = region(hub, 'Text("Start Collapsed shows an edge tab', '\n        }\n    }\n\n    @ViewBuilder var runtime:')
-    hub = replace(hub, help_text, 'Text(verbatim: displayLanguage.returnHelp)')
+    # Move the original bindings and RGB conversion intact to the dedicated page.
+    bindings = region(settings, '    @AppStorage("LCHideReturnControl"', '    @State var errorShow = false')
+    colors = region(settings, "    private func returnColorBinding(", "    var body: some View {\n        let _ = selectedDisplayLocale.identifier")
+    settings = replace(replace(settings, bindings, ""), colors, "")
+    controls = (UI / "GuestReturnSettings.swift").read_text(encoding="utf-8")
+    controls = replace(controls, "    // LC_RETURN_BINDINGS", bindings.rstrip())
+    controls = replace(controls, "    // LC_RETURN_COLOR_BINDING", colors.rstrip())
+    hub += "\n" + controls
     return (replace(settings, original, f"                // {MARKER}\n                settingsHub\n")
             + "\n" + hub + "\n" + INTERFACE_COPY.read_text(encoding="utf-8"))
 
@@ -748,21 +751,22 @@ def patch_refresh(view: str) -> str:
 
 def patch_return_control(source: str) -> str:
     style = (UI / "GuestReturnStyle.m").read_text(encoding="utf-8")
+    style = style.replace("LCGuestPillController", "LCMultitaskPillController")
     anchor = "@interface LCReturnControl : UIView"
     source = replace(source, anchor, f"// {MARKER}\n{style}\n{anchor}")
-    start = '    [self.button setImage:[UIImage systemImageNamed:self.collapsed ?'
-    return replace(source, region(source, start, "    self.button.bounds = CGRectMake(0, 0, 44, 44);"),
-                   "").replace(
-        "    self.button.bounds = CGRectMake(0, 0, 44, 44);",
-        """    self.button.bounds = CGRectMake(0, 0, 44, 44);
-    LCStyleGuestReturn(self.button, self.collapsed, self.position.x < 0.5, customColors);""", 1)
+    visibility = "    self.lcReturnControl.hidden = LCReturnShouldHide(self.isAppRunning, decorated, maximized);"
+    source = replace(source, visibility, visibility + "\n    [self.lcReturnControl setNeedsLayout];")
+    end = "                                    LCReturnAxisCenter(rect.origin.y, rect.size.height, self.position.y));"
+    source = replace(source, end, end + "\n    LCStyleGuestReturn((UIView<LCGuestReturnLayout> *)self);")
+    return replace(source, "    if (self.button.hidden) return;",
+                   "    if (self.button.hidden) { LCStyleGuestReturn((UIView<LCGuestReturnLayout> *)self); return; }")
 
 
 def patch_repository(target_dir: Path) -> bool:
     sources = {path: (target_dir / path).read_text(encoding="utf-8")
                for path in (SHELL, REFRESH, SETTINGS, APP_LIST, MULTITASK)}
     if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
-        if all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V2" in sources[SETTINGS]:
+        if all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V3" in sources[SETTINGS]:
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")
 

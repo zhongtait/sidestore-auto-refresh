@@ -75,7 +75,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertFalse(dashboard.patch_repository(self.root))
         self.assertEqual(self.views(), [shell, manager, settings, apps])
         return_source = (self.root / dashboard.MULTITASK).read_text()
-        self.assertIn("LCStyleGuestReturn(self.button, self.collapsed", return_source)
+        self.assertIn("LCStyleGuestReturn((UIView<LCGuestReturnLayout> *)self)", return_source)
         self.assertIn("44, 44", return_source)
 
         self.assertIn(declaration(old_shell, "static func completionInputs("), shell)
@@ -282,7 +282,10 @@ class RefreshDashboardTests(unittest.TestCase):
         for key in ("silentSwitchAppDesc", "strictHidingDesc", "dontSignDesc"):
             self.assertIn(f'displayLanguage.ui("lc.settings.{key}")', behavior)
         bindings = r"\$[a-zA-Z]\w*"
-        self.assertCountEqual(re.findall(bindings, before) + ["$showSources", "$fullResetAlert"], re.findall(bindings, after))
+        self.assertCountEqual(re.findall(bindings, before) + ["$showSources", "$fullResetAlert", "$mode", "$delay",
+            "$style", "$opacity", "$confirmReset", "$returnTintRGB", "$returnBackgroundRGB"], re.findall(bindings, after))
+        self.assertIn("LCGuestReturnSettings()", hub)
+        self.assertIn(declaration(old_settings, "private func returnColorBinding("), settings)
         self.assertIn(declaration(old_settings, "func handleURL(url: URL)"), settings)
         self.assertIn("await importCertificateFromSideStore(showSuccessAlert: true)", settings)
         self.assertIn("await nukeSideStore()", declaration(settings, "if sharedModel.developerMode {"))

@@ -732,6 +732,7 @@ def verify(live_root: Path) -> None:
     if hooks_content.count(MARKER) != 3:
         die("UIKit+GuestHooks.m does not have exactly 3 marker occurrences")
     for symbol in (
+        "// LC_GUEST_PILL_V1",
         "static void LCStyleGuestReturn(",
         "static void LCInstallDirectGuestReturnStyle(void)",
         "if (!NSUserDefaults.isLiveProcess) LCInstallDirectGuestReturnStyle();",
