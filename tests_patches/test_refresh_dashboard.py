@@ -174,7 +174,8 @@ class RefreshDashboardTests(unittest.TestCase):
                     "Technical details", "Sign-in diagnostics", "Retry Provisioning", "Test Refresh"):
             self.assertIn(catalog[key]["localizations"]["zh-Hans"]["stringUnit"]["value"], guide)
         for path in ("设置 → 账户与签名 → 使用 Apple ID 登录", "设置 → 外观与语言 → 显示源",
-                     "应用 → 已侧载", "首页 → 历史记录", "首页 → 计划 → 后台调度诊断"):
+                     "应用 → 已侧载", "首页 → 历史记录", "首页 → 计划 → 后台调度诊断",
+                     "首页 → 计划 → 选择单个应用", "取消选择"):
             self.assertIn(path, guide)
 
     def test_guide_diagnostics_match_the_retained_service_and_shell(self):
