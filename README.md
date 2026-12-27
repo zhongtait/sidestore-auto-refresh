@@ -8,7 +8,7 @@
 
 An independent LiveContainer + SideStore build with a unified interface for guest apps, signing, installation, and on-device refresh.
 
-Normal use stays in **Home / Apps / Sources / Refresh / Settings**. A computer is needed for initial installation and pairing. The supported refresh path uses **Wi-Fi + official LocalDevVPN**; cellular-only refresh is not a supported promise.
+Normal use stays in **Home / Apps / Sources / Settings**. A computer is needed for initial installation and pairing. The supported refresh path uses **Wi-Fi + official LocalDevVPN**; cellular-only refresh is not a supported promise.
 
 This is not an official [LiveContainer](https://github.com/LiveContainer/LiveContainer) or [SideStore](https://github.com/SideStore/SideStore) release.
 
@@ -61,12 +61,12 @@ In copied Refresh All failure details, `router_loopback_pair=detected` means the
 Normal manual sign-in uses the external Mac Anisette provider `mac-ani.jkcoxson.com` and retains its identity in Keychain. To use the server selected in Settings, choose **Configured Remote Server** under **Advanced diagnostics** at sign-in. Use only providers you trust and keep provider identity data private.
 
 1. Connect to Wi-Fi and your chosen tunnel. Open **Settings → Account and Signing → Sign In with Apple ID**.
-2. Go to **Refresh → Refresh All**.
-3. Check **Refresh → History** for a verified renewal. A task start or handoff alone does not confirm renewal.
-4. After a successful manual refresh, turn on **Refresh → Schedule → Scheduled refresh**. Choose every six hours, daily or weekly.
+2. Go to **Home → Refresh All**.
+3. Check **Home → History** for a verified renewal. A task start or handoff alone does not confirm renewal.
+4. After a successful manual refresh, turn on **Home → Schedule → Scheduled refresh**. Choose every six hours, daily or weekly.
 5. Enable iOS Background App Refresh and allow notifications if you want refresh and expiration alerts.
 
-To refresh one active sideloaded app, open **Refresh → Choose one app**, select it and tap **Refresh**. **Clear Selection** brings back **Refresh All**. The schedule always covers all eligible apps.
+To refresh one app, tap **Refresh** on its sideloaded detail page or in its long-press menu. The refresh page preselects that app. **Clear Selection** switches to **Refresh All**. The schedule always covers all eligible apps.
 
 After initial setup, the computer should not need to remain connected for the supported refresh path. **Background execution is best-effort:** iOS controls when tasks run. Check the last verified refresh before signing expires; a preferred time is not an exact alarm.
 

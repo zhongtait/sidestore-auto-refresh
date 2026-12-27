@@ -4,7 +4,7 @@
 
 LiveContainer hosts the interface and guest apps. Embedded SideStore handles
 accounts, provisioning, installation and refresh through a bounded service bridge.
-Normal use stays in Home, Apps, Sources, Refresh and Settings.
+Normal use stays in Home, Apps, Sources and Settings.
 
 ## Components
 
