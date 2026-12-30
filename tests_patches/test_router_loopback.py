@@ -12,7 +12,7 @@ from tests.support.product_sources import declaration_end
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = ROOT.parent / "LiveContainer"
-PIN = "5d2498d4dfffa14c031ca1481ab9f3417bfccc3f"
+PIN = "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34"
 
 
 def pinned(path):

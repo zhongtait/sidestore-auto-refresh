@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Prefer two same-subnet utun host routes in the retained SideStore service.
 
-Apply after the scheduler patch. SideStore dc3f5d7f binds ConnectionConfig
-to a live read of TunnelOverridePeerIp. Minimuxer 49c430dc tests this hint
+Apply after the scheduler patch. SideStore 0493ed8a binds ConnectionConfig
+to a live read of TunnelOverridePeerIp. Minimuxer 254097c2 tests this hint
 and requires a reachable derived tunnel before accepting any override.
 """
 from __future__ import annotations

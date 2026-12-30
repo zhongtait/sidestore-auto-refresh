@@ -1,167 +1,103 @@
-#!/usr/bin/env python3
-"""Unit tests for the refresh recovery deadlock & auto-reconcile patch script."""
-from __future__ import annotations
-
+"""Regression checks for v6.0.2 refresh recovery, ownership and delayed replies."""
 from pathlib import Path
-import sys
+import shutil
+import subprocess
 import tempfile
 import unittest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+from scripts import patch_refresh_recovery_deadlock as recovery
+from tests.support.product_sources import declaration_end
 
-from scripts.patch_refresh_recovery_deadlock import (
-    ACCEPT_NEW,
-    ACCEPT_OLD,
-    AUTO_RECONCILE_OBSERVE_NEW_1,
-    AUTO_RECONCILE_OBSERVE_NEW_2,
-    AUTO_RECONCILE_OBSERVE_OLD_1,
-    AUTO_RECONCILE_OBSERVE_OLD_2,
-    BANNER_NEW,
-    BANNER_OLD,
-    BANNER_VIEW_NEW,
-    BANNER_VIEW_OLD,
-    CLEAR_STALE_UNCERTAIN_NEW,
-    CLEAR_STALE_UNCERTAIN_OLD,
-    LEASE_NEW,
-    LEASE_OLD,
-    MARKER,
-    PRESENT_ERROR_NEW,
-    PRESENT_ERROR_OLD,
-    RECONCILE_NEW,
-    RECONCILE_OLD,
-    SIDESTORE_SNAPSHOT_NEW,
-    SIDESTORE_SNAPSHOT_OLD,
-    patch_repository,
-)
+OWNER = Path(__file__).resolve().parents[2] / "LiveContainer"
+PIN = "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34"
+SUPPORT = Path("SideStoreSupport/SideStore.swift")
+SHELL = Path("LiveContainerSwiftUI/Views/V3UnifiedShell.swift")
 
 
+def declaration(source, signature):
+    at = source.index(signature)
+    return source[at:declaration_end(source, at)]
+
+
+@unittest.skipUnless((OWNER / ".git").exists(), "Pinned LiveContainer checkout unavailable")
 class RefreshRecoveryDeadlockPatchTests(unittest.TestCase):
-    def _create_fixture_tree(self, root: Path) -> tuple[Path, Path]:
-        ss_dir = root / "SideStoreSupport"
-        shell_dir = root / "LiveContainerSwiftUI/Views"
-        ss_dir.mkdir(parents=True, exist_ok=True)
-        shell_dir.mkdir(parents=True, exist_ok=True)
+    @classmethod
+    def setUpClass(cls):
+        cls.original = {p: subprocess.check_output(["git", "-C", str(OWNER), "show", f"{PIN}:{p}"])
+                        for p in (SHELL, SUPPORT)}
 
-        side_store = ss_dir / "SideStore.swift"
-        v3_shell = shell_dir / "V3UnifiedShell.swift"
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name, data in self.original.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(data)
 
-        side_store.write_text(
-            f"// SideStore fixture\n{LEASE_OLD}\n{SIDESTORE_SNAPSHOT_OLD}\n",
-            encoding="utf-8",
-        )
-        v3_shell.write_text(
-            "\n".join(
-                [
-                    "// V3UnifiedShell fixture",
-                    LEASE_OLD,
-                    BANNER_OLD,
-                    BANNER_VIEW_OLD,
-                    RECONCILE_OLD,
-                    PRESENT_ERROR_OLD,
-                    ACCEPT_OLD,
-                    AUTO_RECONCILE_OBSERVE_OLD_1,
-                    AUTO_RECONCILE_OBSERVE_OLD_2,
-                    CLEAR_STALE_UNCERTAIN_OLD,
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        return side_store, v3_shell
+    def test_explicit_reconciliation_and_snapshot_authority(self):
+        self.assertTrue(recovery.patch_repository(self.root))
+        shell = (self.root / SHELL).read_text()
+        self.assertEqual((self.root / SUPPORT).read_bytes(), self.original[SUPPORT])
+        self.assertIn(recovery.ACCEPT_NEW, shell)
+        self.assertNotIn('return true', recovery.ACCEPT_NEW)
+        self.assertIn(recovery.CLEAR_STALE_UNCERTAIN_NEW, shell)
+        self.assertIn(recovery.RETIRE_NEW, shell)
+        self.assertEqual(shell.count('request(operation: "refreshAdmissionReconcile"'), 1)
+        self.assertEqual(shell.count('status.reconcileLostRefreshAfterDeviceCheck()'), 2)
+        method = declaration(shell, 'func reconcileLostRefreshAfterDeviceCheck()')
+        for token in ('target: runID, payload: ["userConfirmed": true]',
+                      'reply["runID"] as? String == runID', 'strictBool(reply["released"]) == true',
+                      'strictBool(reply["reconciled"]) == true', 'schedulerTicket.runID == runID',
+                      'acknowledgeUncertaintyAfterUserDeviceCheck(schedulerTicket)'):
+            self.assertIn(token, method)
+        self.assertNotIn('reconcileLostRefreshAfterDeviceCheck', declaration(shell, 'func applyFullRecoveryEvidence('))
+        self.assertFalse(recovery.patch_repository(self.root))
+        self.assertEqual((self.root / SHELL).read_text(), shell)
 
-    def test_patch_applies_cleanly_and_is_idempotent(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
-            side_store, v3_shell = self._create_fixture_tree(root)
+    def test_anchor_drift_rejects_without_writing(self):
+        for name, token in ((SUPPORT, 'var hasLiveOwner: Bool { isActive && !ownerLost }'),
+                            (SHELL, recovery.RETIRE_OLD), (SHELL, recovery.CLEAR_STALE_UNCERTAIN_OLD),
+                            (SHELL, 'acknowledgeUncertaintyAfterUserDeviceCheck(schedulerTicket)'),
+                            (SHELL, recovery.ACCEPT_OLD)):
+            with self.subTest(token=token[:55]):
+                path = self.root / name
+                data = self.original[name].replace(token.encode(), b'// drift')
+                self.assertNotEqual(data, self.original[name])
+                path.write_bytes(data)
+                before = [(self.root / f).read_bytes() for f in self.original]
+                with self.assertRaises(ValueError):
+                    recovery.patch_repository(self.root)
+                self.assertEqual(before, [(self.root / f).read_bytes() for f in self.original])
+                path.write_bytes(self.original[name])
+        recovery.patch_repository(self.root)
+        path = self.root / SHELL
+        path.write_text(path.read_text().replace(recovery.RETIRE_NEW, recovery.RETIRE_OLD))
+        with self.assertRaisesRegex(ValueError, 'Partial'):
+            recovery.patch_repository(self.root)
 
-            applied = patch_repository(root)
-            self.assertTrue(applied)
-
-            ss_content = side_store.read_text(encoding="utf-8")
-            shell_content = v3_shell.read_text(encoding="utf-8")
-
-            self.assertIn(MARKER, ss_content)
-            self.assertIn(LEASE_NEW, ss_content)
-            self.assertIn(SIDESTORE_SNAPSHOT_NEW, ss_content)
-            self.assertIn("isRefreshOwnerLost", ss_content)
-            self.assertIn("effectiveRecoveryHold", ss_content)
-            self.assertNotIn("retireOrphanedRefreshServiceIfNeeded", ss_content)
-            self.assertNotIn('opRec["kind"] as? String == "refreshAll"', ss_content)
-
-            self.assertIn(MARKER, shell_content)
-            self.assertIn(LEASE_NEW, shell_content)
-            self.assertIn(ACCEPT_NEW, shell_content)
-            self.assertIn(RECONCILE_NEW, shell_content)
-            self.assertIn(AUTO_RECONCILE_OBSERVE_NEW_1, shell_content)
-            self.assertIn(AUTO_RECONCILE_OBSERVE_NEW_2, shell_content)
-            self.assertIn(CLEAR_STALE_UNCERTAIN_NEW, shell_content)
-            self.assertIn(BANNER_NEW, shell_content)
-            self.assertIn(BANNER_VIEW_NEW, shell_content)
-            self.assertIn(PRESENT_ERROR_NEW, shell_content)
-            self.assertEqual(shell_content.count("reconcileLostRefresh(runID: runID, manual: false)"), 2)
-            self.assertNotIn("autoRestartOrphanedRefreshService", shell_content)
-            # Recovery-only evidence marks the host connected but is never reported as applied.
-            self.assertIn("connected = true", ACCEPT_NEW)
-            self.assertNotIn("return true", ACCEPT_NEW)
-            self.assertIn("if !isAutoReconcilingLostRefresh { present(error) }", shell_content)
-            self.assertIn("updateLocalHostRecoveryHold()", shell_content)
-            self.assertIn("clearReconciledRefreshState(runID: runID)", shell_content)
-            # Service ownership can be reconciled before profile readback settles.
-            self.assertNotIn("removeObject(forKey:", RECONCILE_NEW)
-            self.assertIn("liveContainerAutoRefreshUncertainMutationRunID", shell_content)
-            self.assertNotIn("reload(manual: false)", RECONCILE_NEW)
-
-            # Second invocation is idempotent and makes no further changes
-            applied_again = patch_repository(root)
-            self.assertFalse(applied_again)
-            self.assertEqual(ss_content, side_store.read_text(encoding="utf-8"))
-            self.assertEqual(shell_content, v3_shell.read_text(encoding="utf-8"))
-
-    def test_fails_closed_on_missing_anchor(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
-            _, v3_shell = self._create_fixture_tree(root)
-            # Corrupt RECONCILE_OLD anchor in V3UnifiedShell.swift
-            v3_shell.write_text(
-                v3_shell.read_text(encoding="utf-8").replace(
-                    "func reconcileLostRefreshAfterDeviceCheck()",
-                    "func driftedReconcileMethod()",
-                ),
-                encoding="utf-8",
-            )
-            with self.assertRaises(ValueError):
-                patch_repository(root)
-
-    def test_upgrades_v6_0_0_direct_host_bridge_when_present(self):
-        from scripts import patch_refresh_result_bridge as bridge
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
-            self._create_fixture_tree(root)
-            ss_dir = root / "SideStoreSupport"
-            (ss_dir / "XPCServer.h").write_text(
-                "- (void)onConnection:(NSXPCConnection*)connection;\n"
-                "- (void)refreshAllAppsWithIdentifier:(NSString*)identifier mangledTypeName:(NSString *)mangledTypeName refreshRunID:(NSString* _Nullable)refreshRunID;\n",
-                encoding="utf-8",
-            )
-            (ss_dir / "XPCClient.m").write_text(
-                "@protocol V3CommandService\n+ (void)execute:(NSData *)request reply:(void (^)(NSData *))reply;\n@end\n"
-                "                                     server:(id <RefreshServer> _Nonnull)server;\n"
-                + bridge.LEGACY_HOST_METHOD,
-                encoding="utf-8",
-            )
-            (ss_dir / "SideStoreClient.swift").write_text(
-                "    @objc(performRefreshForRealWithIdentifier:mangledTypeName:server:)\n",
-                encoding="utf-8",
-            )
-            self.assertTrue(patch_repository(root))
-            self.assertIn("V3_REFRESH_CALLBACK_ADMISSION_V1", (ss_dir / "XPCServer.h").read_text(encoding="utf-8"))
-            self.assertIn("V3_DIRECT_HOST_REFRESH_V1", (ss_dir / "XPCClient.m").read_text(encoding="utf-8"))
-            self.assertIn(bridge.DIRECT_HOST_FAILURE, (ss_dir / "SideStoreClient.swift").read_text(encoding="utf-8"))
-            self.assertFalse(patch_repository(root))
+    @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler unavailable')
+    def test_delayed_release_and_verified_manifest_cleanup(self):
+        recovery.patch_repository(self.root)
+        shell = (self.root / SHELL).read_text()
+        support = (self.root / SUPPORT).read_text()
+        first = support.index('public struct CombinedRefreshTargetPlan:')
+        last = support.index('enum V3SharedAppGroup {', first)
+        source = 'import Foundation\nimport CoreFoundation\n' + support[first:last]
+        source += declaration(shell, 'enum V3DirectRefreshRunClaimPolicy {') + '\n'
+        source += (Path(__file__).with_name('recovery_v602.swift').read_text()
+                   .replace('/*ownership*/', declaration(shell, 'enum V3RecoveryCompletionPolicy {'))
+                   .replace('/*confirm*/', declaration(shell, 'func reconcileLostRefreshAfterDeviceCheck()'))
+                   .replace('/*cleanup*/', recovery.CLEAR_STALE_UNCERTAIN_NEW))
+        file = self.root / 'Recovery.swift'
+        exe = self.root / 'check'
+        file.write_text(source)
+        result = subprocess.run(['swiftc', '-parse-as-library', str(file), '-o', str(exe)],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('RECOVERY_PASS', run.stdout)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

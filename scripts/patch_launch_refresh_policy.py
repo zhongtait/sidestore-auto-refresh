@@ -208,15 +208,15 @@ enum LiveContainerHeartbeatReadinessRetryPolicy {
     }
 }"""
 
-VPN_RECOVERY_OLD = """        try await LiveContainerVPNRefreshRecoveryPolicy.run(attempt: {
+VPN_RECOVERY_OLD = r'''        try await LiveContainerVPNRefreshRecoveryPolicy.run(attempt: {
             try await performRefresh(runID: runID)
             // Some canonical refresh failures are returned in the terminal
             // manifest rather than thrown by the AppIntent wrapper.
             let verification = verifyRefreshManifest(runID: runID.uuidString)
             if !verification.hostHandoff, let failure = verification.failure { throw failure }
-        }, mayRecover: { error in"""
+        }, mayRecover: { error in'''
 
-VPN_RECOVERY_NEW = """        let singleAttempt: () async throws -> Void = {
+VPN_RECOVERY_NEW = r'''        let singleAttempt: () async throws -> Void = {
             try await performRefresh(runID: runID)
             // Some canonical refresh failures are returned in the terminal
             // manifest rather than thrown by the AppIntent wrapper.
@@ -245,7 +245,7 @@ VPN_RECOVERY_NEW = """        let singleAttempt: () async throws -> Void = {
                 // result until Wi-Fi and the tunnel pass a fresh passive check.
                 recordNetworkPreflight("pending", runID: runID.uuidString)
                 _ = try await LiveContainerNetworkPreflight.check(
-                    allowForegroundActivation: false, runID: runID.uuidString, ownsRun: ownsNetworkRun)
+                    allowForegroundActivation: false, scheduledBackground: false, runID: runID.uuidString, ownsRun: ownsNetworkRun)
                 try Task.checkCancellation()
                 guard ownsNetworkRun() else { throw CancellationError() }
                 recordNetworkPreflight("passed", runID: runID.uuidString)
@@ -254,16 +254,16 @@ VPN_RECOVERY_NEW = """        let singleAttempt: () async throws -> Void = {
                 heartbeatRetryAttempted = true
                 defaults.removeObject(forKey: verificationKey)
                 defaults.removeObject(forKey: "liveContainerAutoRefreshReceivedRunID")
-                print("[LIVE_CONTAINER_REFRESH] HEARTBEAT_READINESS_RETRY run_id=\\(runID.uuidString) retry=1")
+                print("[LIVE_CONTAINER_REFRESH] HEARTBEAT_READINESS_RETRY run_id=\(runID.uuidString) retry=1")
             })
-        }, mayRecover: { error in"""
+        }, mayRecover: { error in'''
 
-HEARTBEAT_MESSAGE_OLD = """        if refreshSelectionPrecondition != nil, let local = localRefreshMessage { return local }
+HEARTBEAT_MESSAGE_OLD = """        if let local = localRefreshMessage { return local }
         if operation == "refresh", safeCause == nil {
             return "Refresh failed during \\(stage.rawValue), but no safe underlying cause was available."
         }"""
 
-HEARTBEAT_MESSAGE_NEW = """        if refreshSelectionPrecondition != nil, let local = localRefreshMessage { return local }
+HEARTBEAT_MESSAGE_NEW = """        if let local = localRefreshMessage { return local }
         // LC_LAUNCH_REFRESH_POLICY_V4: preserve the localized heartbeat message
         // instead of replacing it with the generic unknown-cause sentence.
         if operation == "refresh", stage == .heartbeat, safeCause == nil {
@@ -1115,18 +1115,17 @@ COPY_NEW = r'''                    // LC_LAUNCH_REFRESH_POLICY_V4: do not attach
                             technical: message + (extra.map { "\n" + $0 } ?? ""))
                     }'''
 
-CAPTION_OLD = """                Text("Refresh can start before the target time to allow for iOS scheduling delays.")
-                    .font(.caption).foregroundColor(.secondary)"""
+CAPTION_OLD = r'''                    V3LocalizedText("iOS chooses the moment itself, so a refresh can come hours before or after this time.")
+                        .font(.caption).foregroundColor(.secondary)'''
 
-CAPTION_NEW = """                if frequency != "interval" {
+CAPTION_NEW = r'''                        // LC_LAUNCH_REFRESH_POLICY_V4
                     let language = V3AppLanguage.resolve(dateLocale.identifier)
-                    Text(verbatim: language == .simplifiedChinese
-                        ? "\u6bcf\u6b21\u8ba1\u5212\u5237\u65b0\u5728\u76ee\u6807\u65f6\u95f4\u524d\u540e 1 \u5c0f\u65f6\u5185\u6700\u591a\u5c1d\u8bd5\u4e00\u6b21\uff0c\u5b9e\u9645\u5524\u9192\u65f6\u95f4\u7531 iOS \u51b3\u5b9a\u3002\u8ddd\u4e0a\u6b21\u9a8c\u8bc1\u6210\u529f\u5df2\u6ee1 4 \u5929\u65f6\uff0c\u6253\u5f00\u5e94\u7528\u4e5f\u4f1a\u5c1d\u8bd5\u8865\u5237\u3002"
-                        : language == .traditionalChinese
-                        ? "\u6bcf\u6b21\u6392\u7a0b\u91cd\u65b0\u6574\u7406\u5728\u76ee\u6a19\u6642\u9593\u524d\u5f8c 1 \u5c0f\u6642\u5167\u6700\u591a\u5617\u8a66\u4e00\u6b21\uff0c\u5be6\u969b\u559a\u9192\u6642\u9593\u7531 iOS \u6c7a\u5b9a\u3002\u8ddd\u4e0a\u6b21\u9a57\u8b49\u6210\u529f\u5df2\u6eff 4 \u5929\u6642\uff0c\u958b\u555f\u61c9\u7528\u7a0b\u5f0f\u4e5f\u6703\u5617\u8a66\u91cd\u65b0\u6574\u7406\u3002"
-                        : "iOS decides when to wake the app for one attempt within an hour of the target. Opening the app also triggers a catch-up after 4 days without a verified refresh.")
-                        .font(.caption).foregroundColor(.secondary)
-                }"""
+                        Text(verbatim: language == .simplifiedChinese
+                            ? "每次计划刷新在目标时间前后 1 小时内最多尝试一次，实际唤醒时间由 iOS 决定。距上次验证成功已满 4 天时，打开应用也会尝试补刷。"
+                            : language == .traditionalChinese
+                            ? "每次排程重新整理在目標時間前後 1 小時內最多嘗試一次，實際喚醒時間由 iOS 決定。距上次驗證成功已滿 4 天時，開啟應用程式也會嘗試重新整理。"
+                            : "iOS decides when to wake the app for one attempt within an hour of the target. Opening the app also triggers a catch-up after 4 days without a verified refresh.")
+                            .font(.caption).foregroundColor(.secondary)'''
 
 VIEW_EDITS = (
     (COPY_OLD, COPY_NEW, 1),
@@ -1137,10 +1136,789 @@ VIEW_EDITS = (
                             .font(.caption2).textSelection(.enabled)''', 1),
 )
 
+OWNED_PROBE_OLD = r'''        if LiveContainerVPNOnDemandReadinessPolicy.shouldDeferToOwnedProbe(
+            isBackground: scheduledBackground,
+            tunnelPresent: tunnelPresent,
+            foregroundActivationAllowed: allowForegroundActivation) {
+            guard ownsRun() else { throw CancellationError() }
+            print("[AUTO_REFRESH] LOCALDEVVPN_ON_DEMAND_PROBE_START run_id=\(runID)")
+            recordActivation(["activation_method": "on_demand",
+                              "transport_ready": "owned_pipeline_pending",
+                              "final_admission": "deferred_to_owned_probe"], runID: runID)
+            return .deferredToOwnedProbe
+        }'''
+OWNED_PROBE_NEW = r'''        // Automatic refresh requires a connected tunnel. Keep the owned
+        // CoreDevice readiness probe after the passive interface check.'''
+
+SCREEN_ACTIVE_OLD = r'''    static func screenBecameActive() {
+        // V3_SECONDARY_REFRESH_OWNERSHIP_V1
+        guard !V3ContainerPlacement.isSecondary else { return }
+        guard activeRun == nil else { return }
+        guard requireSharedStore() else { return }
+        cancelWaitingStart()
+        if LiveContainerNetworkPreflight.consumePendingReturn() {
+            let work = Work(source: "vpn_return")
+            start(work) { await execute(source: "vpn_return", gate: work.gate, work: work) }
+            return
+        }
+        if isDueOnOpenScreen(now: Date()) { startSoon() }
+    }'''
+SCREEN_ACTIVE_NEW = r'''    static func screenBecameActive() {
+        // V3_SECONDARY_REFRESH_OWNERSHIP_V1
+        guard !V3ContainerPlacement.isSecondary else { return }
+        guard UIApplication.shared.applicationState == .active, activeRun == nil else { return }
+        guard requireSharedStore() else { return }
+        cancelWaitingStart()
+        if LiveContainerNetworkPreflight.consumePendingReturn() {
+            let work = Work(source: "vpn_return")
+            start(work) { await execute(source: "vpn_return", gate: work.gate, work: work) }
+            return
+        }
+        let now = Date()
+        if isDueOnOpenScreen(now: now) {
+            startSoon()
+        } else if usesCalendarSchedule {
+            // A warm return may be the only opportunity to repair a missing request.
+            if !(defaults.object(forKey: deadlineKey) is Date) { schedule() }
+            checkUpcomingRequests()
+        }
+    }'''
+
+OPEN_DUE_OLD = r'''    private static func isDueOnOpenScreen(now: Date) -> Bool {
+        guard defaults.bool(forKey: enabledKey), defaults.object(forKey: earliestEligibleKey) != nil else { return false }
+        let deadline = advanceTarget(now: now)
+        guard compactWorkIsDue(now: now) else { return false }
+        return now >= min(missingSince() ?? deadline, deadline.addingTimeInterval(-lead))
+    }'''
+OPEN_DUE_NEW = r'''    private static func isDueOnOpenScreen(now: Date) -> Bool {
+        guard defaults.bool(forKey: enabledKey), defaults.object(forKey: earliestEligibleKey) != nil else { return false }
+        return compactWorkIsDue(now: now, onOpen: true)
+    }'''
+
+COMPACT_V602_OLD = r'''    private static func compactWorkIsDue(now: Date, manual: Bool = false) -> Bool {
+        guard manual || (defaults.string(forKey: uncertainMutationKey) == nil &&
+            V3RefreshUncertaintyAcknowledgmentPolicy.mayRunAutomatically(manualOnlyAfterAcknowledgment: defaults.bool(forKey: manualOnlyAfterUncertaintyKey))) else { return false }
+        return LiveContainerRefreshPolicy.workIsDue(now: now,
+            eligible: defaults.object(forKey: earliestEligibleKey) as? Date,
+            retry: defaults.object(forKey: nextRetryKey) as? Date,
+            pendingHandoff: defaults.bool(forKey: hostHandoffKey),
+            retryExhausted: defaults.bool(forKey: retryExhaustedKey), manual: manual)
+    }'''
+COMPACT_V602_NEW = r'''    private static func automaticTriggerIsDue(now: Date, onOpen: Bool) -> Bool {
+        let calendar = usesCalendarSchedule
+        if calendar {
+            let target = advanceTarget(now: now)
+            if LiveContainerRefreshPolicy.inScheduledWindow(now, target: target, lead: lead) { return true }
+        }
+        guard onOpen else { return !calendar }
+
+        let lastSuccess = defaults.object(forKey: lastSuccessfulKey) as? Date
+        if calendar {
+            // Reopening must not replay a consumed window or a failed catch-up.
+            guard lastSuccess != nil else { return false }
+            if let hold = defaults.object(forKey: LiveContainerRefreshPolicy.launchHoldKey) as? Date,
+               hold > now { return false }
+            if let used = defaults.object(forKey: LiveContainerRefreshPolicy.usedTargetKey) as? Date,
+               LiveContainerRefreshPolicy.inScheduledWindow(now, target: used, lead: lead) { return false }
+        }
+        // Only the legacy interval fallback uses the install-time profile if no
+        // verified timestamp exists. It cannot date a previous renewal.
+        let profileExpiration: Date? = lastSuccess == nil ? (try? LiveContainerHostProfile.read(
+            at: Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision"),
+            expectedBundleID: Bundle.main.bundleIdentifier ?? ""))?.expiration : nil
+        return LiveContainerRefreshPolicy.isLaunchRefreshDue(now: now, lastSuccess: lastSuccess,
+            profileExpiration: profileExpiration)
+    }
+
+    private static func compactWorkIsDue(now: Date, manual: Bool = false, onOpen: Bool = false) -> Bool {
+        guard manual || automaticTriggerIsDue(now: now, onOpen: onOpen) else { return false }
+        guard manual || (defaults.string(forKey: uncertainMutationKey) == nil &&
+            V3RefreshUncertaintyAcknowledgmentPolicy.mayRunAutomatically(manualOnlyAfterAcknowledgment: defaults.bool(forKey: manualOnlyAfterUncertaintyKey))) else { return false }
+        return LiveContainerRefreshPolicy.workIsDue(now: now,
+            eligible: defaults.object(forKey: earliestEligibleKey) as? Date,
+            retry: defaults.object(forKey: nextRetryKey) as? Date,
+            pendingHandoff: defaults.bool(forKey: hostHandoffKey),
+            retryExhausted: defaults.bool(forKey: retryExhaustedKey), manual: manual)
+    }'''
+
+MISSED_V602_OLD = r'''    private static func observeMissedDeadline(now: Date) {
+        guard let wanted = missingSince(), now > LiveContainerRefreshPolicy.overdueDate(wanted: wanted),
+              (defaults.object(forKey: warnedDeadlineKey) as? Date) != wanted else { return }
+        defaults.set(wanted, forKey: warnedDeadlineKey)
+        defaults.set("REFRESH_DEADLINE_MISSED", forKey: healthStateKey)
+        record(source: "watchdog", result: "missed_window",
+               detail: "No refresh was confirmed for more than a day. iOS may not have started it, or it did not work.")
+        print("[LIVE_CONTAINER_REFRESH] MISSED_BACKGROUND_REFRESH wanted_since=\(wanted.timeIntervalSince1970)")
+    }'''
+MISSED_V602_NEW = r'''    private static let windowClock: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .autoupdatingCurrent
+        return formatter
+    }()
+
+    private static func stamp(_ date: Date) -> String { windowClock.string(from: date) }
+
+    // Track observations for just one occurrence. A later callback must not
+    // erase an earlier in-window delivery or inherit a previous day's skip.
+    private static func windowEvidence(for target: Date) -> [String: String] {
+        let id = stamp(target)
+        if let saved = defaults.dictionary(forKey: LiveContainerRefreshPolicy.windowEvidenceKey) as? [String: String],
+           saved["target"] == id { return saved }
+        return ["target": id]
+    }
+
+    private static func notePostCheckCallback(_ source: String, now: Date) {
+        // On a cold launch schedule() can check the expired window before iOS
+        // delivers the task. Annotate only that check, never a later result.
+        guard let target = defaults.object(forKey: deadlineKey) as? Date,
+              let previous = defaults.object(forKey: warnedDeadlineKey) as? Date,
+              now >= windowEnd(previous), now < target.addingTimeInterval(-lead),
+              target == nextDate(after: previous),
+              var history = defaults.array(forKey: historyKey) as? [[String: String]],
+              history.first?["missed_target"] == stamp(previous),
+              history[0]["post_check_callback"] == nil else { return }
+        history[0]["post_check_callback"] = "\(source) at=\(stamp(now)) outside_window"
+        defaults.set(history, forKey: historyKey)
+        NotificationCenter.default.post(name: Notification.Name("LiveContainerAutoRefreshHistoryChanged"), object: nil)
+    }
+
+    private static func noteDelivery(_ source: String, now: Date, skip: String?) {
+        guard usesCalendarSchedule, defaults.bool(forKey: enabledKey),
+              source == "bgprocessing" || source == "bgapprefresh",
+              let target = defaults.object(forKey: deadlineKey) as? Date,
+              LiveContainerRefreshPolicy.inScheduledWindow(now, target: target, lead: lead) else { return }
+        var evidence = windowEvidence(for: target)
+        evidence[source] = stamp(now)
+        evidence["skip"] = skip
+        defaults.set(evidence, forKey: LiveContainerRefreshPolicy.windowEvidenceKey)
+    }
+
+    private static func observeMissedDeadline(now: Date, source: String = "scheduler") {
+        guard usesCalendarSchedule else { observeMissedIntervalDeadline(now: now); return }
+        guard defaults.bool(forKey: enabledKey),
+              activeRun == nil, !defaults.bool(forKey: hostHandoffKey),
+              let deadline = defaults.object(forKey: deadlineKey) as? Date, now >= windowEnd(deadline),
+              (defaults.object(forKey: LiveContainerRefreshPolicy.usedTargetKey) as? Date) != deadline,
+              (defaults.object(forKey: satisfiedDeadlineKey) as? Date) != deadline,
+              (defaults.object(forKey: warnedDeadlineKey) as? Date) != deadline else { return }
+        defaults.set(deadline, forKey: warnedDeadlineKey)
+        defaults.set("REFRESH_DEADLINE_MISSED", forKey: healthStateKey)
+        if usesCalendarSchedule {
+            let evidence = windowEvidence(for: deadline)
+            let received = evidence["bgprocessing"] != nil || evidence["bgapprefresh"] != nil
+            let state = UIApplication.shared.applicationState
+            let app = state == .active ? "active" : (state == .inactive ? "inactive" : "background")
+            let technical = [
+                "window_start=\(stamp(deadline.addingTimeInterval(-lead))) target=\(stamp(deadline)) window_end_exclusive=\(stamp(windowEnd(deadline)))",
+                "checked_at=\(stamp(now)) checked_by=\(source) app_state=\(app)",
+                "last_submission=\(evidence["submission"] ?? "not_recorded")",
+                "foreground_queue_check=\(evidence["queue_check"] ?? "not_recorded")",
+                "in_window_bgprocessing=\(evidence["bgprocessing"] ?? "not_recorded") in_window_bgapprefresh=\(evidence["bgapprefresh"] ?? "not_recorded")",
+                "skip=\(evidence["skip"] ?? (received ? "no_admission_recorded" : "no_in_window_callback_recorded"))"
+            ].joined(separator: "\n")
+            record(source: "watchdog", result: "missed_window",
+                   detail: received ? "A background task arrived in the window, but no scheduled refresh was recorded."
+                                    : "No background task callback was recorded in the scheduled window.",
+                   technical: technical, missedWindow: (deadline, received))
+        } else {
+            record(source: "watchdog", result: "missed_window", detail: "No verified refresh for the expected deadline. The task may have been delayed, failed, or never launched.")
+        }
+        print("[LIVE_CONTAINER_REFRESH] MISSED_BACKGROUND_REFRESH deadline=\(deadline.timeIntervalSince1970)")
+    }
+
+    private static func observeMissedIntervalDeadline(now: Date) {
+        guard let wanted = missingSince(), now > LiveContainerRefreshPolicy.overdueDate(wanted: wanted),
+              (defaults.object(forKey: warnedDeadlineKey) as? Date) != wanted else { return }
+        defaults.set(wanted, forKey: warnedDeadlineKey)
+        defaults.set("REFRESH_DEADLINE_MISSED", forKey: healthStateKey)
+        record(source: "watchdog", result: "missed_window",
+               detail: "No refresh was confirmed for more than a day. iOS may not have started it, or it did not work.")
+        print("[LIVE_CONTAINER_REFRESH] MISSED_BACKGROUND_REFRESH wanted_since=\(wanted.timeIntervalSince1970)")
+    }'''
+
+HISTORY_V602_OLD = r'''    static func record(source: String, result: String, detail: String = "") {
+        // V3_SECONDARY_REFRESH_OWNERSHIP_V1: the history belongs to the primary.
+        guard !V3ContainerPlacement.isSecondary else { return }
+        let now = Date()
+        // Keep a trailing stable Error ID when bounding the detail: it is the
+        // correlation the history row and support report need. Truncating the
+        // whole string used to cut the ID off long failures.
+        let boundedDetail: String
+        if detail.count <= 300 {
+            boundedDetail = detail
+        } else if let range = detail.range(of: "\nError ID: ", options: .backwards) {
+            let identifier = String(detail[range.lowerBound...].prefix(80))
+            boundedDetail = String(detail[..<range.lowerBound].prefix(max(0, 300 - identifier.count))) + identifier
+        } else {
+            boundedDetail = String(detail.prefix(300))
+        }
+        let entry = ["date": ISO8601DateFormatter().string(from: now), "source": source,
+                     "result": result, "detail": boundedDetail]'''
+HISTORY_V602_NEW = r'''    static func record(source: String, result: String, detail: String = "", technical: String? = nil,
+                       missedWindow: (target: Date, received: Bool)? = nil) {
+        // V3_SECONDARY_REFRESH_OWNERSHIP_V1: the history belongs to the primary.
+        guard !V3ContainerPlacement.isSecondary else { return }
+        let now = Date()
+        // Keep a trailing stable Error ID when bounding the detail: it is the
+        // correlation the history row and support report need. Truncating the
+        // whole string used to cut the ID off long failures.
+        let boundedDetail: String
+        if detail.count <= 300 {
+            boundedDetail = detail
+        } else if let range = detail.range(of: "\nError ID: ", options: .backwards) {
+            let identifier = String(detail[range.lowerBound...].prefix(80))
+            boundedDetail = String(detail[..<range.lowerBound].prefix(max(0, 300 - identifier.count))) + identifier
+        } else {
+            boundedDetail = String(detail.prefix(300))
+        }
+        var entry = ["date": ISO8601DateFormatter().string(from: now), "source": source,
+                     "result": result, "detail": boundedDetail]
+        entry["technical"] = technical
+        if let missedWindow {
+            entry["missed_target"] = stamp(missedWindow.target)
+            entry["in_window_callback"] = String(missedWindow.received)
+        }'''
+
+DELIVERY_V602_OLD = r'''        let startedByIOS = source == "bgprocessing" || source == "bgapprefresh"
+        if startedByIOS { defaults.set(now, forKey: lastWakeKey) }
+        observeMissedDeadline(now: now)'''
+DELIVERY_V602_NEW = r'''        let startedByIOS = source == "bgprocessing" || source == "bgapprefresh"
+        let onOpen = source == "launch_or_resume"
+        if startedByIOS {
+            defaults.set(now, forKey: lastWakeKey)
+            defaults.set(now, forKey: lastTaskKey)
+        }
+        observeMissedDeadline(now: now, source: source)
+        if startedByIOS, usesCalendarSchedule { notePostCheckCallback(source, now: now) }'''
+
+ADMISSION_V602_OLD = r'''        // Before anything else: the mark of a refresh that is running looks like the one of a refresh that was cut off.
+        if activeRun != nil { await alreadyRunning(); return }
+        if startedByIOS { advanceTarget(now: now) }
+        guard compactWorkIsDue(now: now, manual: manual) else {
+            if manual, defaults.bool(forKey: hostHandoffKey) {
+                notify(title: "Refresh awaiting verification", body: "A host replacement is still pending. Reopen LiveContainer and check the installed profile before retrying.", kind: "host_handoff",
+                       requestID: manualRequestID)
+            }
+            print("[LIVE_CONTAINER_REFRESH] NO_OP source=\(source)")
+            finish(true)
+            if task != nil { schedule() }
+            return
+        }
+        if source == "bgapprefresh" {
+            print("[LIVE_CONTAINER_REFRESH] WATCHDOG_DUE action=resubmit_bgprocessing")
+            schedule()
+            finish(true)
+            return
+        }'''
+ADMISSION_V602_NEW = r'''        // Before anything else: the mark of a refresh that is running looks like the one of a refresh that was cut off.
+        if activeRun != nil {
+            noteDelivery(source, now: now, skip: "coalesced")
+            await alreadyRunning()
+            return
+        }
+        if startedByIOS { advanceTarget(now: now) }
+        guard compactWorkIsDue(now: now, manual: manual, onOpen: onOpen) else {
+            noteDelivery(source, now: now, skip: automaticPauseReason ?? "not_yet_eligible")
+            if manual, defaults.bool(forKey: hostHandoffKey) {
+                notify(title: "Refresh awaiting verification", body: "A host replacement is still pending. Reopen LiveContainer and check the installed profile before retrying.", kind: "host_handoff",
+                       requestID: manualRequestID)
+            }
+            print("[LIVE_CONTAINER_REFRESH] NO_OP source=\(source)")
+            finish(true)
+            if task != nil { schedule() }
+            return
+        }
+        if source == "bgapprefresh", !usesCalendarSchedule {
+            print("[LIVE_CONTAINER_REFRESH] WATCHDOG_DUE action=resubmit_bgprocessing")
+            schedule()
+            finish(true)
+            return
+        }'''
+
+CLAIM_V602_OLD = r'''        if source == "bgprocessing" { defaults.set(now, forKey: lastTaskKey) }'''
+CLAIM_V602_NEW = r'''        noteDelivery(source, now: now, skip: nil)
+        // Claim only the trigger we actually admitted, before the first await.
+        // A failed early catch-up must leave the calendar occurrence available.
+        if !manual, usesCalendarSchedule, let target = defaults.object(forKey: deadlineKey) as? Date {
+            if LiveContainerRefreshPolicy.inScheduledWindow(now, target: target, lead: lead) {
+                defaults.set(target, forKey: LiveContainerRefreshPolicy.usedTargetKey)
+            } else if onOpen {
+                defaults.set(target.addingTimeInterval(-lead), forKey: LiveContainerRefreshPolicy.launchHoldKey)
+            }
+        }'''
+
+STANDBY_V602_OLD = r'''        if startedByIOS { schedule() }'''
+STANDBY_V602_NEW = r'''        if startedByIOS, !usesCalendarSchedule { schedule() }'''
+
+RETRY_V602_OLD = r'''            if defaults.string(forKey: uncertainMutationKey) == nil,
+               !requiresExplicitRetry,
+               !(error is CancellationError), !LiveContainerRefreshPolicy.isUserActionFailure(nsError),
+               let delay = counts ? LiveContainerRefreshPolicy.retryDelay(failureCount: count) : openScreenRetryDelay {
+                defaults.set(Date().addingTimeInterval(delay), forKey: nextRetryKey)
+            } else {
+                defaults.removeObject(forKey: nextRetryKey)
+                defaults.set(true, forKey: retryExhaustedKey)
+            }'''
+RETRY_V602_NEW = r'''            if usesCalendarSchedule {
+                // The window was already claimed on admission. A failed early catch-up
+                // leaves the next calendar occurrence available.
+                defaults.removeObject(forKey: nextRetryKey)
+            } else {
+                if defaults.string(forKey: uncertainMutationKey) == nil,
+                   !requiresExplicitRetry,
+                   !(error is CancellationError), !LiveContainerRefreshPolicy.isUserActionFailure(nsError),
+                   let delay = counts ? LiveContainerRefreshPolicy.retryDelay(failureCount: count) : openScreenRetryDelay {
+                    defaults.set(Date().addingTimeInterval(delay), forKey: nextRetryKey)
+                } else {
+                    defaults.removeObject(forKey: nextRetryKey)
+                    defaults.set(true, forKey: retryExhaustedKey)
+                }
+            }'''
+
+EXPIRY_RETRY_V602_OLD = r'''        if sentNothing, let delay = LiveContainerRefreshPolicy.retryDelay(failureCount: count) {
+            defaults.set(Date().addingTimeInterval(delay), forKey: nextRetryKey)
+        } else { defaults.set(true, forKey: retryExhaustedKey) }'''
+EXPIRY_RETRY_V602_NEW = r'''        if usesCalendarSchedule {
+            defaults.removeObject(forKey: nextRetryKey)
+        } else if sentNothing, let delay = LiveContainerRefreshPolicy.retryDelay(failureCount: count) {
+            defaults.set(Date().addingTimeInterval(delay), forKey: nextRetryKey)
+        } else { defaults.set(true, forKey: retryExhaustedKey) }'''
+
+TARGET_V602_OLD = r'''    private static func advanceTarget(now: Date) -> Date {
+        let current = defaults.object(forKey: deadlineKey) as? Date
+        let satisfied = current != nil && current == defaults.object(forKey: satisfiedDeadlineKey) as? Date
+        if let current, !satisfied, !(defaults.bool(forKey: retryExhaustedKey) && current < now) { return current }
+        var from = now
+        if satisfied, frequency != "interval", let confirmed = defaults.object(forKey: lastSuccessfulKey) as? Date {
+            // A refresh shortly before the chosen time counts for that time.
+            from = max(now, confirmed.addingTimeInterval(lead))
+        }
+        let next = nextDate(after: from)
+        defaults.set(next, forKey: deadlineKey)
+        defaults.removeObject(forKey: satisfiedDeadlineKey)
+        if satisfied || current == nil { defaults.set(next, forKey: wantedKey) }
+        else if defaults.object(forKey: wantedKey) == nil { defaults.set(current, forKey: wantedKey) }
+        // Initial schedule creation must not erase a just-recorded failure/backoff.
+        if current != nil {
+            defaults.removeObject(forKey: nextRetryKey)
+            defaults.set(false, forKey: retryExhaustedKey)
+            defaults.set(0, forKey: retryCountKey)
+        }
+        return next
+    }'''
+TARGET_V602_NEW = r'''    private static func advanceTarget(now: Date) -> Date {
+        if usesCalendarSchedule { return advanceCalendarTarget(now: now) }
+        let current = defaults.object(forKey: deadlineKey) as? Date
+        let satisfied = current != nil && current == defaults.object(forKey: satisfiedDeadlineKey) as? Date
+        if let current, !satisfied, !(defaults.bool(forKey: retryExhaustedKey) && current < now) { return current }
+        var from = now
+        if satisfied, frequency != "interval", let confirmed = defaults.object(forKey: lastSuccessfulKey) as? Date {
+            // A refresh shortly before the chosen time counts for that time.
+            from = max(now, confirmed.addingTimeInterval(lead))
+        }
+        let next = nextDate(after: from)
+        defaults.set(next, forKey: deadlineKey)
+        defaults.removeObject(forKey: satisfiedDeadlineKey)
+        if satisfied || current == nil { defaults.set(next, forKey: wantedKey) }
+        else if defaults.object(forKey: wantedKey) == nil { defaults.set(current, forKey: wantedKey) }
+        // Initial schedule creation must not erase a just-recorded failure/backoff.
+        if current != nil {
+            defaults.removeObject(forKey: nextRetryKey)
+            defaults.set(false, forKey: retryExhaustedKey)
+            defaults.set(0, forKey: retryCountKey)
+        }
+        return next
+    }
+
+    private static var usesCalendarSchedule: Bool { frequency != "interval" }
+
+    private static func windowEnd(_ target: Date) -> Date { target.addingTimeInterval(lead) }
+
+    private static func advanceCalendarTarget(now: Date) -> Date {
+        let current = defaults.object(forKey: deadlineKey) as? Date
+        if let current, activeRun != nil || defaults.bool(forKey: hostHandoffKey) { return current }
+        let allowLate = current.map { $0 <= now } ?? false
+        var target = nextDate(after: allowLate ? now.addingTimeInterval(-lead) : now)
+        if let current, current == target, defaults.bool(forKey: retryExhaustedKey),
+           let lastAttempt = defaults.object(forKey: lastAttemptKey) as? Date,
+           LiveContainerRefreshPolicy.inScheduledWindow(lastAttempt, target: target, lead: lead) {
+            // Migrate the previous fork scheduler's period marker.
+            defaults.set(target, forKey: LiveContainerRefreshPolicy.usedTargetKey)
+        }
+        if LiveContainerRefreshPolicy.scheduledTimeIsUsedUp(target,
+            usedTarget: defaults.object(forKey: LiveContainerRefreshPolicy.usedTargetKey) as? Date,
+            lastSuccess: defaults.object(forKey: lastSuccessfulKey) as? Date) {
+            target = nextDate(after: target)
+        }
+        if current != target {
+            defaults.set(target, forKey: deadlineKey)
+            defaults.removeObject(forKey: satisfiedDeadlineKey)
+            defaults.removeObject(forKey: nextRetryKey)
+            defaults.set(false, forKey: retryExhaustedKey)
+            defaults.set(0, forKey: retryCountKey)
+            if current == nil || defaults.object(forKey: wantedKey) == nil { defaults.set(target, forKey: wantedKey) }
+        }
+        return target
+    }'''
+
+SCHEDULE_V602_OLD = r'''    static func schedule() {
+        // V3_SECONDARY_REFRESH_OWNERSHIP_V1
+        guard !V3ContainerPlacement.isSecondary else { return }
+        guard requireSharedStore() else { return }
+        defer { NotificationCenter.default.post(name: planChangedNotification, object: nil) }
+        guard defaults.bool(forKey: enabledKey) else {
+            if let ids = identifiers {
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: ids.processing)
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: ids.watchdog)
+            }
+            cancelDeadlineProtection()
+            defaults.set("disabled", forKey: strategyKey)
+            return
+        }
+        let now = Date()
+        observeMissedDeadline(now: now)
+        let deadline = advanceTarget(now: now)
+        let warning = warningDate(now: now)
+        if let warning { scheduleDeadlineWarning(warning) } // Pre-scheduled; does not require a future app wake.
+        defaults.set(processingRegistered ? "native_without_alarmkit" : "foreground_recovery_only", forKey: strategyKey)
+        if let ids = identifiers, var earliest = nextStart(now: now) {
+            // During a refresh this request only stands by.
+            if activeRun != nil { earliest = max(earliest, now.addingTimeInterval(30 * 60)) }
+            let request = BGProcessingTaskRequest(identifier: ids.processing)
+            request.requiresNetworkConnectivity = true
+            request.requiresExternalPower = false
+            request.earliestBeginDate = earliest
+            do {
+                try BGTaskScheduler.shared.submit(request)
+                print("[LIVE_CONTAINER_REFRESH] SCHEDULE_PASS target_deadline=\(deadline.timeIntervalSince1970) earliest_begin=\(earliest.timeIntervalSince1970)")
+            } catch {
+                defaults.set(Self.backgroundSubmitFailedMessage, forKey: lastErrorKey)
+                record(source: "scheduler", result: "bgprocessing_submit_failed", detail: error.localizedDescription)
+            }
+            // A watchdog is one bounded opportunity, not a repeated polling job.
+            if watchdogRegistered, deadline > now {
+                let watchdog = BGAppRefreshTaskRequest(identifier: ids.watchdog)
+                watchdog.earliestBeginDate = deadline
+                do { try BGTaskScheduler.shared.submit(watchdog) }
+                catch { record(source: "scheduler", result: "bgapprefresh_submit_failed", detail: error.localizedDescription) }
+            }
+        }
+        if #available(iOS 26.1, *), let warning {
+            Task { @MainActor in await LiveContainerAutoRefreshAlarmProvider.scheduleIfAvailable(deadline: warning) }
+        }
+    }'''
+SCHEDULE_V602_NEW = r'''    static func schedule(onSceneExit: Bool = false) {
+        queueCheck?.cancel()
+        // Submitting an existing identifier replaces it. Reuse a foreground
+        // queue check only on this scene exit, never as durable queue evidence.
+        let checked = onSceneExit ? checkedPair : nil
+        checkedPair = nil
+        // V3_SECONDARY_REFRESH_OWNERSHIP_V1
+        guard !V3ContainerPlacement.isSecondary else { return }
+        guard requireSharedStore() else { return }
+        defer { NotificationCenter.default.post(name: planChangedNotification, object: nil) }
+        guard defaults.bool(forKey: enabledKey) else {
+            if let ids = identifiers {
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: ids.processing)
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: ids.watchdog)
+            }
+            cancelDeadlineProtection()
+            defaults.set("disabled", forKey: strategyKey)
+            return
+        }
+        let now = Date()
+        observeMissedDeadline(now: now)
+        if usesCalendarSchedule, activeRun != nil { return }
+        let deadline = advanceTarget(now: now)
+        let warning = warningDate(now: now)
+        if let warning { scheduleDeadlineWarning(warning) } // Pre-scheduled; does not require a future app wake.
+        if usesCalendarSchedule {
+            let background = processingRegistered || (usesCalendarSchedule && watchdogRegistered)
+            defaults.set(background ? "native_without_alarmkit" : "foreground_recovery_only", forKey: strategyKey)
+            let earliest = earliestRequest(now: now, deadline: deadline)
+            let keepPair = usesCalendarSchedule && checked?.target == deadline && checked?.earliest == earliest &&
+                now < deadline.addingTimeInterval(-lead) && automaticPauseReason == nil &&
+                UIApplication.shared.backgroundRefreshStatus == .available
+            if !keepPair {
+                let submission = submitRequests(now: now, deadline: deadline, earliest: earliest)
+                if usesCalendarSchedule {
+                    var evidence = windowEvidence(for: deadline)
+                    evidence["submission"] = "at=\(stamp(now)) earliest=\(stamp(earliest)) \(backgroundConditions) \(submission)"
+                    defaults.set(evidence, forKey: LiveContainerRefreshPolicy.windowEvidenceKey)
+                }
+            }
+            return
+        }
+        defaults.set(processingRegistered ? "native_without_alarmkit" : "foreground_recovery_only", forKey: strategyKey)
+        if let ids = identifiers, var earliest = nextStart(now: now) {
+            // During a refresh this request only stands by.
+            if activeRun != nil { earliest = max(earliest, now.addingTimeInterval(30 * 60)) }
+            let request = BGProcessingTaskRequest(identifier: ids.processing)
+            request.requiresNetworkConnectivity = true
+            request.requiresExternalPower = false
+            request.earliestBeginDate = earliest
+            do {
+                try BGTaskScheduler.shared.submit(request)
+                print("[LIVE_CONTAINER_REFRESH] SCHEDULE_PASS target_deadline=\(deadline.timeIntervalSince1970) earliest_begin=\(earliest.timeIntervalSince1970)")
+            } catch {
+                defaults.set(Self.backgroundSubmitFailedMessage, forKey: lastErrorKey)
+                record(source: "scheduler", result: "bgprocessing_submit_failed", detail: error.localizedDescription)
+            }
+            // A watchdog is one bounded opportunity, not a repeated polling job.
+            if watchdogRegistered, deadline > now {
+                let watchdog = BGAppRefreshTaskRequest(identifier: ids.watchdog)
+                watchdog.earliestBeginDate = deadline
+                do { try BGTaskScheduler.shared.submit(watchdog) }
+                catch { record(source: "scheduler", result: "bgapprefresh_submit_failed", detail: error.localizedDescription) }
+            }
+        }
+        // This fork does not schedule AlarmKit deadline alarms.
+    }'''
+
+REQUEST_V602 = r'''    private static var automaticPauseReason: String? {
+        if defaults.string(forKey: uncertainMutationKey) != nil { return "uncertain_mutation" }
+        if !V3RefreshUncertaintyAcknowledgmentPolicy.mayRunAutomatically(
+            manualOnlyAfterAcknowledgment: defaults.bool(forKey: manualOnlyAfterUncertaintyKey)) {
+            return "manual_refresh_required"
+        }
+        if defaults.bool(forKey: hostHandoffKey) { return "host_handoff" }
+        if defaults.bool(forKey: retryExhaustedKey) && !usesCalendarSchedule { return "retry_exhausted" }
+        return nil
+    }
+
+    private static var backgroundConditions: String {
+        let status = UIApplication.shared.backgroundRefreshStatus
+        let access = status == .available ? "available" : (status == .denied ? "denied" : "restricted")
+        return "background_refresh=\(access) low_power_mode=\(ProcessInfo.processInfo.isLowPowerModeEnabled)"
+    }
+
+    private static func earliestRequest(now: Date, deadline: Date) -> Date {
+        LiveContainerRefreshPolicy.earliestUsefulDate(now: now, deadline: deadline, lead: lead,
+            eligible: defaults.object(forKey: earliestEligibleKey) as? Date,
+            retry: defaults.object(forKey: nextRetryKey) as? Date)
+    }
+
+    private static func submitRequests(now: Date, deadline: Date, earliest: Date,
+                                       pending: [BGTaskRequest]? = nil) -> String {
+        if let reason = automaticPauseReason { return "paused=" + reason }
+        guard let ids = identifiers else { return "missing_identifiers" }
+        let calendar = usesCalendarSchedule
+        // Earliest eligibility (for example six hours after a recent success)
+        // may extend past a closing window. A later scheduled grant must
+        // still exist even if the phone does not wake again before it.
+        var deadline = deadline, earliest = earliest
+        if calendar, earliest >= windowEnd(deadline) {
+            deadline = nextDate(after: deadline)
+            earliest = earliestRequest(now: now, deadline: deadline)
+        }
+        guard !calendar || earliest < windowEnd(deadline) else { return "not_eligible_before_close" }
+
+        func matchesPending(_ request: BGTaskRequest) -> Bool {
+            guard let existing = pending?.first(where: { $0.identifier == request.identifier }),
+                  let actual = existing.earliestBeginDate, let expected = request.earliestBeginDate,
+                  abs(actual.timeIntervalSince(expected)) < 1 else { return false }
+            if let processing = request as? BGProcessingTaskRequest {
+                guard let queued = existing as? BGProcessingTaskRequest else { return false }
+                return queued.requiresNetworkConnectivity == processing.requiresNetworkConnectivity &&
+                    queued.requiresExternalPower == processing.requiresExternalPower
+            }
+            return existing is BGAppRefreshTaskRequest
+        }
+
+        var queued = 0
+        func submit(_ request: BGTaskRequest, source: String) -> String {
+            if matchesPending(request) {
+                queued += 1
+                return "pending"
+            }
+            do {
+                try BGTaskScheduler.shared.submit(request)
+                queued += 1
+                let begin = request.earliestBeginDate ?? earliest
+                print("[LIVE_CONTAINER_REFRESH] SCHEDULE_PASS source=\(source) target_deadline=\(deadline.timeIntervalSince1970) earliest_begin=\(begin.timeIntervalSince1970)")
+                return pending == nil ? "accepted" : "resubmitted"
+            } catch {
+                if source == "bgprocessing" { defaults.set(Self.backgroundSubmitFailedMessage, forKey: lastErrorKey) }
+                record(source: "scheduler", result: source + "_submit_failed", detail: error.localizedDescription)
+                return "rejected:\((error as NSError).code)"
+            }
+        }
+
+        var processing = "unregistered", refresh = "unregistered"
+        if processingRegistered {
+            let request = BGProcessingTaskRequest(identifier: ids.processing)
+            request.requiresNetworkConnectivity = true
+            request.requiresExternalPower = false
+            request.earliestBeginDate = earliest
+            processing = submit(request, source: "bgprocessing")
+        }
+        // Either calendar grant can run the refresh, including after the target.
+        // The interval watchdog still only resubmits a registered processing task.
+        if watchdogRegistered, calendar || (processingRegistered && deadline > now) {
+            let watchdog = BGAppRefreshTaskRequest(identifier: ids.watchdog)
+            watchdog.earliestBeginDate = calendar ? earliest : deadline
+            refresh = submit(watchdog, source: "bgapprefresh")
+        }
+        if pending != nil, queued == 2 { checkedPair = (deadline, earliest) }
+        return "bgprocessing=\(processing) bgapprefresh=\(refresh)"
+    }
+
+    private static func pendingSummary(_ requests: [BGTaskRequest]) -> String {
+        func begin(_ id: String?) -> String {
+            guard let id else { return "unknown_identifier" }
+            guard let request = requests.first(where: { $0.identifier == id }) else { return "not_pending" }
+            return request.earliestBeginDate.map(stamp) ?? "no_start_delay"
+        }
+        return "pending_bgprocessing=\(begin(identifiers?.processing)) pending_bgapprefresh=\(begin(identifiers?.watchdog))"
+    }
+
+    // Inspect the system queue on a warm foreground return. Never wait for it
+    // inside a BG grant or replace a task that may already be launching.
+    private static var queueCheck: Task<Void, Never>?
+    private static var checkedPair: (target: Date, earliest: Date)?
+    private static func checkUpcomingRequests() {
+        checkedPair = nil
+        guard let target = defaults.object(forKey: deadlineKey) as? Date,
+              Date() < target.addingTimeInterval(-lead), identifiers != nil,
+              automaticPauseReason == nil else { return }
+        queueCheck?.cancel()
+        queueCheck = Task { @MainActor in
+            let pending = await BGTaskScheduler.shared.pendingTaskRequests()
+            let now = Date()
+            guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
+                  UIApplication.shared.backgroundRefreshStatus == .available,
+                  activeRun == nil, defaults.bool(forKey: enabledKey),
+                  usesCalendarSchedule, defaults.object(forKey: deadlineKey) as? Date == target,
+                  now < target.addingTimeInterval(-lead), automaticPauseReason == nil else { return }
+            let result = submitRequests(now: now, deadline: target,
+                earliest: earliestRequest(now: now, deadline: target), pending: pending)
+            var evidence = windowEvidence(for: target)
+            evidence["queue_check"] = "at=\(stamp(now)) \(pendingSummary(pending)) \(result)"
+            defaults.set(evidence, forKey: LiveContainerRefreshPolicy.windowEvidenceKey)
+        }
+    }
+
+    struct ScheduleSnapshot {
+        let lastCallback: Date?
+        let lastAttempt: Date?
+        let backgroundAvailable: Bool
+        let details: String
+    }
+
+    // These two timestamps also exist on older builds. They are the latest
+    // observations, not evidence belonging to any particular history row.
+    static func scheduleSnapshot() async -> ScheduleSnapshot {
+        let pending = await BGTaskScheduler.shared.pendingTaskRequests()
+        let target = defaults.object(forKey: deadlineKey) as? Date
+        let details = [
+            "checked_at=\(stamp(Date())) target=\(target.map(stamp) ?? "not_recorded")",
+            backgroundConditions,
+            pendingSummary(pending)
+        ].joined(separator: "\n")
+        return ScheduleSnapshot(lastCallback: defaults.object(forKey: lastTaskKey) as? Date,
+                                lastAttempt: defaults.object(forKey: lastAttemptKey) as? Date,
+                                backgroundAvailable: UIApplication.shared.backgroundRefreshStatus == .available,
+                                details: details)
+    }'''
+
+SUCCESS_V602_OLD = r'''        if let deadline = defaults.object(forKey: deadlineKey) as? Date {
+            defaults.set(deadline, forKey: satisfiedDeadlineKey)
+        }'''
+SUCCESS_V602_NEW = r'''        defaults.removeObject(forKey: LiveContainerRefreshPolicy.launchHoldKey)
+        if let deadline = defaults.object(forKey: deadlineKey) as? Date,
+           LiveContainerRefreshPolicy.attemptConsumesScheduledTarget(frequency: frequency,
+               target: deadline, attempt: Date(), succeeded: true, lead: lead) {
+            defaults.set(deadline, forKey: satisfiedDeadlineKey)
+        }'''
+
+SCENE_EXIT_V602_OLD = r'''                LiveContainerAutoRefreshScheduler.cancelWaitingStart()
+                LiveContainerAutoRefreshScheduler.schedule()'''
+SCENE_EXIT_V602_NEW = r'''                LiveContainerAutoRefreshScheduler.cancelWaitingStart()
+                LiveContainerAutoRefreshScheduler.schedule(onSceneExit: true)'''
+
+CHANGED_V602_OLD = r'''        defaults.removeObject(forKey: deadlineKey)
+        defaults.removeObject(forKey: satisfiedDeadlineKey)
+        defaults.removeObject(forKey: wantedKey)'''
+CHANGED_V602_NEW = r'''        defaults.removeObject(forKey: deadlineKey)
+        defaults.removeObject(forKey: satisfiedDeadlineKey)
+        defaults.removeObject(forKey: wantedKey)
+        defaults.removeObject(forKey: LiveContainerRefreshPolicy.usedTargetKey)
+        defaults.removeObject(forKey: LiveContainerRefreshPolicy.launchHoldKey)
+        defaults.removeObject(forKey: LiveContainerRefreshPolicy.windowEvidenceKey)
+        defaults.removeObject(forKey: warnedDeadlineKey)
+        defaults.removeObject(forKey: nextRetryKey)'''
+
+POSSIBLE_V602_OLD = r'''    static var isPossible: Bool { processingRegistered }'''
+POSSIBLE_V602_NEW = r'''    static var isPossible: Bool { processingRegistered || (usesCalendarSchedule && watchdogRegistered) }'''
+
+NEXT_START_V602_OLD = r'''        guard defaults.bool(forKey: retryExhaustedKey) else { return earliest }'''
+NEXT_START_V602_NEW = r'''        if usesCalendarSchedule, earliest >= windowEnd(deadline) {
+            return earliestRequest(now: now, deadline: nextDate(after: deadline))
+        }
+        guard defaults.bool(forKey: retryExhaustedKey) else { return earliest }'''
+
+COPY_V602_OLD = r'''        technical += LiveContainerAutoRefreshScheduler.planDiagnostics()'''
+COPY_V602_NEW = r'''        technical += LiveContainerAutoRefreshScheduler.planDiagnostics()
+        if let entry = history.first, entry.values["result"] == "missed_window",
+           let window = entry.values["technical"] {
+            technical.append(window)
+            if let callback = entry.values["post_check_callback"] {
+                technical.append("post_check_callback=" + callback)
+            }
+        }'''
+
+ALARM_CONTROL_OLD = r'''                if #available(iOS 26.1, *) {
+                    Button("Ring an alarm when a refresh is missing") {
+                        Task { @MainActor in await LiveContainerAutoRefreshAlarmProvider.requestAuthorization() }
+                    }
+                }'''
+ALARM_CONTROL_NEW = r''''''
+
+LEAD_V602_OLD = """        switch frequency {
+        case "daily": return day / 2
+        case "weekly": return day
+        default: return 60 * 60
+        }"""
+
+APP_V602_EDITS = (
+    (LEAD_V602_OLD, "        return 60 * 60", 1),
+    (POLICY_OLD, POLICY_NEW, 1),
+    ("enum LiveContainerVPNRefreshRecoveryPolicy {", HEARTBEAT_RETRY_POLICY + "\n\nenum LiveContainerVPNRefreshRecoveryPolicy {", 1),
+    (VPN_RECOVERY_OLD, VPN_RECOVERY_NEW, 1),
+    (OWNED_PROBE_OLD, OWNED_PROBE_NEW, 1),
+    (SCREEN_ACTIVE_OLD, SCREEN_ACTIVE_NEW, 1),
+    (OPEN_DUE_OLD, OPEN_DUE_NEW, 1),
+    (COMPACT_V602_OLD, COMPACT_V602_NEW, 1),
+    (MISSED_V602_OLD, MISSED_V602_NEW, 1),
+    (HISTORY_V602_OLD, HISTORY_V602_NEW, 1),
+    (DELIVERY_V602_OLD, DELIVERY_V602_NEW, 1),
+    (ADMISSION_V602_OLD, ADMISSION_V602_NEW, 1),
+    (CLAIM_V602_OLD, CLAIM_V602_NEW, 1),
+    (STANDBY_V602_OLD, STANDBY_V602_NEW, 1),
+    (RETRY_V602_OLD, RETRY_V602_NEW, 1),
+    (EXPIRY_RETRY_V602_OLD, EXPIRY_RETRY_V602_NEW, 1),
+    (TARGET_V602_OLD, TARGET_V602_NEW, 1),
+    (SCHEDULE_V602_OLD, SCHEDULE_V602_NEW + "\n\n" + REQUEST_V602, 1),
+    (SUCCESS_V602_OLD, SUCCESS_V602_NEW, 1),
+    (SCENE_EXIT_V602_OLD, SCENE_EXIT_V602_NEW, 1),
+    (CHANGED_V602_OLD, CHANGED_V602_NEW, 1),
+    (POSSIBLE_V602_OLD, POSSIBLE_V602_NEW, 1),
+    (NEXT_START_V602_OLD, NEXT_START_V602_NEW, 1),
+    ("        defaults.removeObject(forKey: currentRunFailureKey)",
+     '        defaults.removeObject(forKey: "liveContainerAutoRefreshReceivedRunID")\n        defaults.removeObject(forKey: currentRunFailureKey)', 1),
+)
+
+VIEW_V602_EDITS = (
+    (COPY_V602_OLD, COPY_V602_NEW, 1),
+    (CAPTION_OLD, CAPTION_NEW, 1),
+    (ALARM_CONTROL_OLD, ALARM_CONTROL_NEW, 1),
+    VIEW_EDITS[-1],
+)
+
 APP_PATH = Path("LiveContainerSwiftUI/App/AppDelegate.swift")
 VIEW_PATH = Path("LiveContainerSwiftUI/Views/Settings/LCEmbeddedSideStoreRefreshView.swift")
 SUPPORT_PATH = Path("SideStoreSupport/SideStore.swift")
-PATCHES = {APP_PATH: APP_EDITS, VIEW_PATH: VIEW_EDITS, SUPPORT_PATH: SUPPORT_EDITS}
+PATCHES = {APP_PATH: APP_V602_EDITS, VIEW_PATH: VIEW_V602_EDITS, SUPPORT_PATH: SUPPORT_EDITS}
 
 
 def patch_repository(target_dir: Path) -> bool:
