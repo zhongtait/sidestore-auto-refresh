@@ -1,0 +1,554 @@
+"""Exercise the dashboard against the same LiveContainer revision used by the IPA job."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from textwrap import indent
+import unittest
+
+from scripts import patch_anisette_client_config as client_config
+from scripts import patch_cert_export_guidance as certificates
+from scripts import patch_launch_refresh_policy as launch
+from scripts import patch_refresh_dashboard as dashboard
+from scripts import patch_signing_state_reset as signing
+from tests.support.product_sources import declaration_end
+
+
+OWNER = Path(__file__).resolve().parents[2] / "LiveContainer"
+PIN = "5d2498d4dfffa14c031ca1481ab9f3417bfccc3f"
+VIEWS = (dashboard.SHELL, dashboard.REFRESH, dashboard.SETTINGS, dashboard.APP_LIST)
+
+
+def pinned(path):
+    return subprocess.check_output(["git", "-C", str(OWNER), "show", f"{PIN}:{path}"]).decode()
+
+
+def declaration(source, name):
+    start = source.index(name)
+    return source[start:declaration_end(source, start)]
+
+
+def refresh_types(shell, support):
+    # Use the actual wire/evidence readers and state machine, not a simulated success flag.
+    return "\n".join([
+        "import SwiftUI\nimport Foundation\nimport CoreFoundation",
+        dashboard.region(support, "public struct CombinedRefreshTargetPlan:", "enum V3SharedAppGroup {"),
+        *(declaration(shell, signature) for signature in (
+            "enum V3RefreshAllPhase:", "enum V3RefreshAllTerminalEvidencePolicy {",
+            "struct V3RefreshAllAttemptState {", "enum V3RefreshAllFailureDiagnostics {",
+            "enum V3RefreshPrerequisiteState:", "enum V3RefreshPrerequisiteKind:",
+            "struct V3RefreshPrerequisite:", "enum V3RetryDisposition:", "struct V3OperationFailureDetails {",
+            "enum V3AppIdentity:", "struct V3SideStoreApp:", "enum LCAppScope:", "enum LCAppRefreshTarget:",
+        )),
+        dashboard.region(shell, "struct LCRefreshActivity:", "struct V3RefreshAllButton:"),
+    ])
+
+
+@unittest.skipUnless((OWNER / ".git").exists(), "Pinned LiveContainer checkout unavailable")
+class RefreshDashboardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.original = {path: pinned(path) for path in {*VIEWS, dashboard.SHARED, dashboard.MULTITASK, *launch.PATCHES, signing.HOOKS_REL}}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        for path, text in self.original.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text, encoding="utf-8")
+        launch.patch_repository(self.root)
+
+    def views(self):
+        return [(self.root / path).read_text(encoding="utf-8") for path in VIEWS]
+
+    def test_composes_with_scheduler_and_preserves_refresh_ownership(self):
+        old_shell, old_manager, _, _ = self.views()
+        self.assertTrue(dashboard.patch_repository(self.root))
+        shell, manager, settings, apps = self.views()
+        self.assertFalse(dashboard.patch_repository(self.root))
+        self.assertEqual(self.views(), [shell, manager, settings, apps])
+        return_source = (self.root / dashboard.MULTITASK).read_text()
+        self.assertIn("LCStyleGuestReturn((UIView<LCGuestReturnLayout> *)self)", return_source)
+        self.assertIn("44, 44", return_source)
+
+        self.assertIn(declaration(old_shell, "static func completionInputs("), shell)
+        self.assertIn(declaration(old_shell, "private func monitorRun("), shell)
+        self.assertIn(declaration(old_shell, "private func renderFailure("), shell)
+        self.assertIn(declaration(old_shell, "struct V3RefreshAllAttemptState"), shell)
+        self.assertIn("refresh.startSelected(target.identifier, status: status)", shell)
+        self.assertIn('V3RefreshAllButton(origin: "refreshManager", route: route)', manager)
+        self.assertIn(declaration(old_manager, "private func notifyManualRefresh()"), manager)
+        self.assertIn(indent(launch.COPY_NEW, "    "), manager)
+        history = declaration(manager, "private var historySection:")
+        self.assertIn("ForEach(history) { entry in historyRow(entry) }", history)
+        self.assertNotIn(".prefix(", history)
+        self.assertIn("action: deleteSelectedHistory", history)
+        self.assertIn("showClearHistoryConfirmation = true", history)
+        self.assertIn("if !history.isEmpty { Text(verbatim: language.ui(", history)
+        for signature in ("private func historyRow(", "private func toggleSelection(",
+                          "private func deleteSelectedHistory(", "private func clearHistory(",
+                          "private func deleteHistoryEntry(", '.confirmationDialog("Clear all refresh history?'):
+            self.assertIn(declaration(old_manager, signature), manager)
+        self.assertIn("LCProblemCardText.historyDetails(entry.values)", manager)
+        self.assertIn("language.ui(LiveContainerRefreshHistoryPresentation.resultKey", manager)
+        self.assertNotIn("healthState.replacingOccurrences", manager)
+        for token in ("language.backgroundHint", "language.scheduleHint", "language.catchUpHint",
+                      "LCDiagnosticDisclosure(details: snapshot.details)", "language.ui(\"Target time (local)\")"):
+            self.assertIn(token, shell + manager)
+        for action in ("notifyScheduleChanged()", "requestNotificationPermission()", "requestAuthorization()"):
+            self.assertEqual(old_manager.count(action), manager.count(action))
+        home = declaration(shell, "private struct V3HomeView:")
+        self.assertIn("V3RefreshAllButton()", home)
+        self.assertIn("await status.reloadAndWait()", home)
+        self.assertIn("openApps(.sideloaded)", home)
+        self.assertIn("openApps(.guests)", home)
+        self.assertNotIn("LiveContainerAutoRefreshRunNow", home)
+        self.assertNotIn("LiveContainerAutoRefreshRunNow", apps)
+        self.assertNotIn("refreshTarget", shell)
+        self.assertEqual(re.findall(r"\.tag\(LCTabIdentifier\.(\w+)\)", shell),
+                         ["home", "apps", "sources", "settings"])
+        self.assertIn("NavigationLink(isActive: $status.refreshPresented)", shell)
+        self.assertNotIn("LCEmbeddedSideStoreRefreshView(route: $status.refreshRoute)", shell)
+        self.assertIn("V3RefreshDetailView(status: status, initialRoute: status.refreshRoute)", shell)
+        self.assertIn("LCEmbeddedSideStoreRefreshView(route: $route)", declaration(shell, "struct V3RefreshDetailView:"))
+        self.assertIn("func openRefresh(on model: SharedModel", shell)
+        self.assertIn("refreshPresented = true", shell)
+        self.assertNotIn("case refresh", (self.root / dashboard.SHARED).read_text())
+        self.assertIn("V3RefreshDetailView(status: status, initialRoute: LCRefreshRoute(app: app.isHost ? nil : app))", shell)
+        self.assertIn("V3AppActions(app: app, openRefresh: { showRefresh = true })", shell)
+        self.assertIn("page: .history", home)
+        self.assertIn("page: .schedule", home)
+        self.assertIn("if route.page == .history", manager)
+        menu = declaration(manager, "private struct LCRefreshAppMenu:")
+        self.assertIn("if status.isStale", menu)
+        self.assertIn("Button { selection = app }", menu)
+        self.assertNotIn("startSelected", menu)
+        self.assertIn("guard !status.isStale", declaration(shell, "private func selectedAction("))
+        self.assertIn("if route.app != nil || activity.running || activity.uncertain", manager)
+        self.assertIn("guard route?.app == nil", declaration(shell, "private func retry()"))
+        self.assertIn("route?.app == nil && !busy", declaration(shell, "private var canStart: Bool"))
+        start = declaration(declaration(shell, "struct V3RefreshAllButton:"), "private func start()")
+        self.assertIn("guard route?.app == nil else { return }\n        refresh.start(", start)
+        self.assertIn("selectedHistoryIDs.removeAll()", declaration(manager, ".onChange(of: route.page)"))
+        self.assertEqual((shell + settings).count("NRG-Wardog on GitHub"), 1)
+        if shutil.which("swiftc"):
+            subprocess.run(["swiftc", "-frontend", "-parse", *(str(self.root / p) for p in (*VIEWS, dashboard.SHARED))],
+                           check=True, timeout=60)
+
+    def test_consistent_expiry_and_schedule_across_views(self):
+        dashboard.patch_repository(self.root)
+        shell, _, _, _ = self.views()
+        for view in ("private struct LCExpiryHeadline:", "private struct LCSideloadedCard:", "struct LCAppExpiryInfo:"):
+            body = declaration(shell, view)
+            self.assertIn("validity.title(language)", body)
+            self.assertIn("language.shortExpiry(LCAppValidity.dateText(", body)
+        self.assertEqual(shell.count("LCAppExpiryInfo(expiration:"), 3)
+        self.assertIn("!status.isStale", declaration(shell, "private func requestRefresh(confirmed:"))
+        for view in ("func localizedScheduleState(", "private var scheduleSummary:"):
+            self.assertIn(".scheduleDescription(", declaration(shell, view))
+
+    def test_guide_uses_current_menu_names_and_links(self):
+        root = Path(__file__).resolve().parents[1]
+        guide = (root / "docs/USER_GUIDE.zh-CN.md").read_text(encoding="utf-8")
+        readme = (root / "README.zh-CN.md").read_text(encoding="utf-8")
+        self.assertIn("docs/USER_GUIDE.zh-CN.md", readme)
+        for anchor in re.findall(r"\((?:docs/USER_GUIDE.zh-CN.md)?#([^)]+)\)", readme + guide):
+            if not anchor.isascii():
+                self.assertIn("## " + anchor + "\n", guide)
+        for anchor in re.findall(r"\.\./README\.zh-CN\.md#([^)]+)", guide):
+            self.assertIn(f'<a id="{anchor}"></a>', readme)
+        catalog = json.loads(pinned("Resources/Localizable.xcstrings"))["strings"]
+        for key in ("Account and Signing", "Sign In with Apple ID", "Apps and Data", "Guest Runtime",
+                    "Refresh, Schedule and History", "Import Pairing File", "Scheduled refresh",
+                    "Install with SideStore", "Add to LiveContainer", "lc.appList.installFromUrl",
+                    "lc.appSettings.lockApp", "lc.appSettings.hideApp", "lc.settings.strictHiding",
+                    "lc.appBanner.copyLaunchUrl", "lc.appBanner.addToHomeScreen", "Collapse Return Button",
+                    "Developer Settings", "Nuke SideStore", "Copy Details", "Copy Diagnostics",
+                    "Technical details", "Sign-in diagnostics", "Retry Provisioning", "Test Refresh"):
+            self.assertIn(catalog[key]["localizations"]["zh-Hans"]["stringUnit"]["value"], guide)
+        for path in ("设置 → 账户与签名 → 使用 Apple ID 登录", "设置 → 外观与语言 → 显示源",
+                     "应用 → 已侧载", "首页 → 历史记录", "首页 → 计划 → 后台调度诊断",
+                     "首页 → 计划 → 选择单个应用", "取消选择"):
+            self.assertIn(path, guide)
+
+    def test_guide_diagnostics_match_the_retained_service_and_shell(self):
+        guide = (Path(__file__).resolve().parents[1] / "docs/USER_GUIDE.zh-CN.md").read_text(encoding="utf-8")
+        support, shell = self.original[launch.SUPPORT_PATH], self.original[dashboard.SHELL]
+        self.assertIn("SS-AUTH-C11-S03-T01-A00", guide)
+        for code in re.findall(r"`(SS-[A-Z]+-D\d+)`", guide):
+            self.assertIn(code, shell)
+        for token in re.findall(r"`([ACFST]\d{2})`", guide):
+            if token.startswith("A"):
+                self.assertIn(f'kindToken = "{token}"', declaration(shell, "static func diagnosticCode(for failure:"))
+            else:
+                self.assertIn(f'return "{token}"', support)
+        for key in ("source_step", "server_code", "retryable", "typed_error", "http_status"):
+            self.assertIn(key + "=", declaration(shell, "enum V3AuthFailureDiagnosticsPolicy"))
+            self.assertIn(key + "=", guide)
+
+    def test_late_anchor_drift_does_not_leave_a_partial_dashboard(self):
+        settings = self.root / dashboard.SETTINGS
+        text = settings.read_text(encoding="utf-8").replace('Section("Build Candidate")', 'Section("Changed")')
+        settings.write_text(text, encoding="utf-8")
+        before = self.views()
+        with self.assertRaisesRegex(ValueError, "Build Candidate"):
+            dashboard.patch_repository(self.root)
+        self.assertEqual(self.views(), before)
+        self.assertEqual((self.root / dashboard.SHARED).read_text(), self.original[dashboard.SHARED])
+
+    def test_rejects_older_dashboard_without_adding_a_tab(self):
+        path = self.root / dashboard.SHELL
+        path.write_text(path.read_text() + "\n// LC_REFRESH_DASHBOARD_V1\n")
+        before = self.views()
+        with self.assertRaisesRegex(ValueError, "Partial or outdated"):
+            dashboard.patch_repository(self.root)
+        self.assertEqual(self.views(), before)
+        self.assertEqual((self.root / dashboard.SHARED).read_text(), self.original[dashboard.SHARED])
+
+    def test_app_library_keeps_hidden_app_protection_and_install_actions(self):
+        original = self.views()[-1]
+        dashboard.patch_repository(self.root)
+        shell, _, _, apps = self.views()
+        for signature in ("func authenticateUser()", "func handleURL(url :", "func onAppear()"):
+            self.assertIn(declaration(original, signature), apps)
+        hidden = 'if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding")'
+        expected = declaration(original, hidden)
+        for key in ("hiddenApps", "hideAppTip"):
+            expected = expected.replace(f'Text("lc.appList.{key}".loc)',
+                                        f'Text(verbatim: displayLanguage.ui("lc.appList.{key}"))')
+        self.assertEqual(expected.split(), declaration(apps, hidden).split())
+        self.assertRegex(apps, r'LCAppSectionTitle\(title: "Guests", count: guestCount\)\s*'
+                               r'\.onTapGesture\(count: 3\) \{ Task \{ await authenticateUser\(\)')
+        self.assertIn("await authenticateUser()", declaration(apps, "if searchContext.debouncedQuery.isEmpty &&"))
+        self.assertIn("|| !sharedModel.isHiddenAppUnlocked", declaration(apps, "var filteredHiddenApps:"))
+        for action in ("V3InstallButton()", "startInstallFromUrl()", "onOpenWebViewTapped()", "LCCustomSortView()"):
+            self.assertEqual(original.count(action), apps.count(action))
+        self.assertIn("Array(repeating: GridItem(.flexible()", declaration(apps, "private var gridColumns:"))
+        self.assertIn("count: 4", declaration(apps, "private var gridColumns:"))
+        self.assertIn("V3AppActions(app: app, openRefresh: { showRefresh = true })", declaration(shell, "private struct LCSideloadedCard:"))
+        self.assertIn("V3SideStoreAppDetail(identifier: app.identifier)", shell)
+        self.assertEqual(shell.count('status.perform("refreshApp",'), 1)
+        # Pre-library dashboards and partially applied updates cannot be mistaken for current ones.
+        (self.root / dashboard.APP_LIST).write_text(original, encoding="utf-8")
+        before = self.views()
+        with self.assertRaisesRegex(ValueError, "Partial or outdated"):
+            dashboard.patch_repository(self.root)
+        self.assertEqual(self.views(), before)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "SwiftUI harness requires macOS")
+    def test_single_and_all_refresh_dispatch_and_verification(self):
+        dashboard.patch_repository(self.root)
+        shell, _, _, apps = self.views()
+        source = self.root / "actions.swift"
+        source.write_text(refresh_types(shell, (self.root / launch.SUPPORT_PATH).read_text(encoding="utf-8"))
+                          + declaration(apps, "class SearchContext:") + "\n"
+                          + pinned("LiveContainerSwiftUI/Utilities/V3Localization.swift") + "\n"
+                          + "enum V3AuthFailureDiagnosticsPolicy {\n"
+                          + declaration(shell, "static func diagnosticCode(for failure:") + "\n}\n"
+                          + declaration(client_config.SHELL_ADDITIONS, "private enum LCAnisetteClientConfigCopy") + "\n"
+                          + declaration(shell, "enum LCAppValidity:") + "\n"
+                          + Path(__file__).with_name("app_actions.swift").read_text(encoding="utf-8"),
+                          encoding="utf-8")
+        binary = self.root / "actions"
+        subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)], check=True, timeout=120)
+        subprocess.run([str(binary)], check=True, timeout=30)
+
+    def test_settings_keeps_destinations_bindings_and_certificate_routes(self):
+        certificates.patch_repository(self.root)
+        signing.patch_repository(self.root)
+        old_shell, _, old_settings, _ = self.views()
+        dashboard.patch_repository(self.root)
+        shell, _, settings, _ = self.views()
+
+        before = declaration(old_shell, "struct V3AccountSettings:") + old_settings
+        after = declaration(shell, "struct V3AccountSettings:") + settings
+        # Settings pushes the refresh detail view, which embeds the manager.
+        targets = r"\b(?:LC|V3)\w+View\(\)"
+        self.assertCountEqual(re.findall(targets, before), re.findall(targets, after) + ["LCEmbeddedSideStoreRefreshView()"])
+        hub = declaration(settings, "var settingsHub: some View")
+        self.assertIn("V3RefreshDetailView(status: sideStoreStatus)", hub)
+        self.assertIn("V3ConnectionView().environmentObject(sideStoreStatus)", hub)
+        for title in ("refreshGroupTitle", "appsGroupTitle", "behaviorTitle", "interfaceTitle"):
+            self.assertIn("displayLanguage." + title, hub)
+        self.assertIn("$showSources", declaration(settings, "var appearance: some View"))
+        behavior = declaration(settings, "var behavior: some View")
+        for key in ("silentSwitchAppDesc", "strictHidingDesc", "dontSignDesc"):
+            self.assertIn(f'displayLanguage.ui("lc.settings.{key}")', behavior)
+        bindings = r"\$[a-zA-Z]\w*"
+        self.assertCountEqual(re.findall(bindings, before) + ["$showSources", "$fullResetAlert", "$mode", "$delay",
+            "$style", "$opacity", "$confirmReset", "$returnTintRGB", "$returnBackgroundRGB"], re.findall(bindings, after))
+        self.assertIn("LCGuestReturnSettings()", hub)
+        self.assertIn(declaration(old_settings, "private func returnColorBinding("), settings)
+        self.assertIn(declaration(old_settings, "func handleURL(url: URL)"), settings)
+        self.assertIn("await importCertificateFromSideStore(showSuccessAlert: true)", settings)
+        self.assertIn("await nukeSideStore()", declaration(settings, "if sharedModel.developerMode {"))
+        self.assertIn(declaration(old_settings, "func removeCertificate()"), settings)
+        self.assertIn(declaration(old_settings, "func nukeSideStore()").replace(
+            "certificateRemoveAlert.open()", "fullResetAlert.open()"), settings)
+        self.assertEqual(settings.count("fullResetAlert.open()"), 1)
+        self.assertEqual(settings.count("certificateRemoveAlert.open()"), 1)
+        self.assertIn('.alert(Text("Nuke SideStore"), isPresented: $fullResetAlert.show)', settings)
+        for result in ("true", "false"):
+            self.assertIn(f"fullResetAlert.close(result: {result})", settings)
+        self.assertIn("Text(verbatim: displayLanguage.fullResetWarning)", settings)
+        self.assertIn("sharedModel.developerMode = true", declaration(settings, ".onTapGesture(count: 5)"))
+        self.assertNotIn("EmptyView()", declaration(settings, "var settingsHub: some View"))
+        self.assertIn("NavigationLink(destination: LCJITLessDiagnoseView(), isActive: $v3OpenJITLessDiagnose)",
+                      declaration(settings, "var body: some View"))
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_hidden_sources_routes_do_not_queue_an_add_or_select_a_missing_tab(self):
+        dashboard.patch_repository(self.root)
+        shell, manager, _, _ = self.views()
+        source = self.root / "tabs.swift"
+        source.write_text("import Foundation\n"
+                          + declaration((self.root / dashboard.SHARED).read_text(), "public enum LCTabIdentifier:") + "\n"
+                          + declaration(manager, "struct LCRefreshRoute") + "\n"
+                          + declaration(manager, "private enum LCRefreshResultStyle") + "\n"
+                          + TAB_HARNESS.replace("/*selection*/", declaration(shell, "var visibleTab: LCTabIdentifier"))
+                          .replace("/*openRefresh*/", declaration(shell, "func openRefresh(on model:"))
+                          .replace("/*refreshURL*/", dashboard.region(
+                              declaration(shell, "private func dispatchURL("),
+                              '            case "refresh":', '            default: return'))
+                          .replace("/*sourceURL*/", declaration(shell, 'if url.host?.lowercased() == "source"')),
+                          encoding="utf-8")
+        binary = self.root / "tabs"
+        subprocess.run(["swiftc", str(source), "-o", str(binary)], check=True, timeout=60)
+        subprocess.run([str(binary)], check=True, timeout=15)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_active_expiry_and_localized_schedule_states(self):
+        dashboard.patch_repository(self.root)
+        shell, _, settings, _ = self.views()
+        catalog = json.loads(pinned("Resources/Localizable.xcstrings"))["strings"]
+        for language in ("en", "zh-Hans", "zh-Hant", "he", "ru"):
+            translations = {key: unit["value"] for key, entry in catalog.items()
+                            if (unit := entry.get("localizations", {}).get(language, {}).get("stringUnit"))}
+            folder = self.root / (language + ".lproj")
+            folder.mkdir()
+            (folder / "Localizable.strings").write_bytes(plistlib.dumps(translations, fmt=plistlib.FMT_BINARY))
+
+        source = self.root / "main.swift"
+        support = (self.root / launch.SUPPORT_PATH).read_text(encoding="utf-8")
+        source.write_text("import CoreFoundation\n" + pinned("LiveContainerSwiftUI/Utilities/V3Localization.swift") + "\n"
+                          + declaration(support, "public enum V3RefreshRenewalOutcome:") + "\n"
+                          + declaration(support, "public struct V3RefreshUncertaintyTicket") + "\n"
+                          + declaration(support, "public enum V3RefreshUncertaintyAcknowledgmentPolicy") + "\n"
+                          + dashboard.INTERFACE_COPY.read_text(encoding="utf-8") + "\n"
+                          + declaration(shell, "enum LCAppValidity:") + "\n"
+                          + declaration(shell, "enum V3HostSigningState:") + "\n"
+                          + declaration(shell, "enum V3JITLessReadiness:") + "\n"
+                          + declaration(shell, "enum LCProblemCardText {") + "\n"
+                          + declaration(settings, "extension V3AppLanguage {") + "\n"
+                          + declaration(settings, "private extension V3AppLanguage") + "\n"
+                          + declaration(shell, "private struct LCAppExpiry") + "\n"
+                          + ACCOUNT_HARNESS.replace("/*warning*/", declaration(settings, "private var certificateWarning:"))
+                          + HARNESS.replace("/*summary*/", declaration(shell, "private var scheduleSummary:")),
+                          encoding="utf-8")
+        binary = self.root / "dashboard"
+        subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)], check=True, timeout=90)
+        subprocess.run([str(binary)], check=True, timeout=30)
+
+
+TAB_HARNESS = r'''
+enum Color { case green, red, orange, secondary }
+struct V3SideStoreApp {
+    let identifier: String
+    var bundleID = "org.example.one"
+    var isHost = false
+    var isActive = true
+}
+final class SharedModel { var selectedTab = LCTabIdentifier.home }
+struct Tabs {
+    final class Requests {
+        var refreshRoute = LCRefreshRoute()
+        var refreshPresented = false
+        /*openRefresh*/
+        var requests: [String?] = []
+        func requestSourceForm(prefilledURL: String?) { requests.append(prefilledURL) }
+    }
+    let sharedModel = SharedModel()
+    let status = Requests()
+    var showSources = false
+    var showSourcesHint = false
+    /*selection*/
+    mutating func open(_ url: URL) {
+        /*sourceURL*/
+        switch url.host?.lowercased() {
+        /*refreshURL*/
+        default: return
+        }
+    }
+}
+var tabs = Tabs()
+for tab in [LCTabIdentifier.home, .apps, .sources, .settings] {
+    tabs.sharedModel.selectedTab = tab
+    precondition(tabs.visibleTab == (tab == .sources ? .settings : tab))
+}
+let app = V3SideStoreApp(identifier: "one")
+let choices = LCRefreshRoute.choices(in: [app, .init(identifier: "host", isHost: true),
+                                          .init(identifier: "inactive", isActive: false), .init(identifier: "")])
+precondition(choices.map(\.identifier) == ["one"])
+tabs.status.openRefresh(on: tabs.sharedModel, app: app)
+let route = tabs.status.refreshRoute
+precondition(tabs.visibleTab == .home && tabs.status.refreshPresented && route.page == .schedule)
+precondition(route.selectedApp(in: [app])?.identifier == "one")
+precondition(route.selectedApp(in: []) == nil && route.app != nil)
+precondition(route.selectedApp(in: [.init(identifier: "one", isHost: true)]) == nil)
+precondition(route.selectedApp(in: [.init(identifier: "one", bundleID: "changed")]) == nil)
+precondition(route.selectedApp(in: [.init(identifier: "one", isActive: false)])?.isActive == false)
+tabs.status.refreshPresented = false
+tabs.sharedModel.selectedTab = .apps
+tabs.open(URL(string: "livecontainer://refresh")!)
+precondition(tabs.visibleTab == .home && tabs.status.refreshPresented && tabs.status.refreshRoute.app == nil)
+precondition(tabs.status.refreshRoute.id != route.id)
+tabs.status.openRefresh(on: tabs.sharedModel, page: .history)
+precondition(tabs.status.refreshRoute.page == .history && tabs.status.refreshRoute.app == nil)
+for token in ["verified", "hostProfileAdvanced", "profileOnlyRenewed"] {
+    precondition(LCRefreshResultStyle(token) == .verified)
+}
+for token in ["completed", "coalesced", "unknown", "user_acknowledged_uncertainty"] {
+    precondition(LCRefreshResultStyle(token) == .event)
+}
+for token in ["missed_window", "host_handoff_awaiting_relaunch", "mutationUnconfirmed", "installedUnchanged"] {
+    precondition(LCRefreshResultStyle(token) == .attention)
+}
+precondition(LCRefreshResultStyle("failed") == .failure)
+let link = URL(string: "sidestore://source?url=https://example.org/catalog.json")!
+tabs.sharedModel.selectedTab = .apps
+tabs.open(link)
+precondition(tabs.sharedModel.selectedTab == .settings && tabs.status.requests.isEmpty && tabs.showSourcesHint)
+tabs.showSources = true
+precondition(tabs.visibleTab == .settings)
+tabs.open(link)
+precondition(tabs.visibleTab == .sources && tabs.status.requests == ["https://example.org/catalog.json"])
+'''
+
+
+ACCOUNT_HARNESS = r'''
+struct Account {
+    var activeCertificatePresent = true
+    var jitlessReadiness: V3JITLessReadiness?
+    var certificateExpiration: Date?
+    private var sideStoreStatus: Self { self }
+    /*warning*/
+
+    static func check(now: Date) {
+        precondition(Account(activeCertificatePresent: false).certificateWarning == "No active certificate")
+        precondition(Account(certificateExpiration: now.addingTimeInterval(-1)).certificateWarning == "Active certificate expired")
+        precondition(Account(jitlessReadiness: .activeCertificateRevoked).certificateWarning == "Active certificate revoked")
+        // A revoked guest JIT-Less copy does not mean the active SideStore certificate was revoked.
+        precondition(Account(jitlessReadiness: .revoked).certificateWarning == nil)
+    }
+}
+'''
+
+
+HARNESS = r'''
+struct V3SideStoreApp {
+    let name: String
+    let isActive: Bool
+    let expirationDate: Date?
+}
+enum V3SharedRefreshStore { static var isAvailable = true }
+
+@main struct Dashboard {
+    let defaults: UserDefaults
+    var enabled = true, frequency = "daily", refreshState = "UNKNOWN"
+    var dateLocale = Locale(identifier: "en")
+    /*summary*/
+
+    static func main() {
+        Account.check(now: Date())
+        let past = Date(timeIntervalSinceNow: -3600), future = Date(timeIntervalSinceNow: 3600)
+        var apps = [V3SideStoreApp(name: "inactive", isActive: false, expirationDate: past),
+                    V3SideStoreApp(name: "unknown", isActive: true, expirationDate: nil),
+                    V3SideStoreApp(name: "sentinel", isActive: true, expirationDate: .distantPast),
+                    V3SideStoreApp(name: "sentinel", isActive: true, expirationDate: .distantFuture),
+                    V3SideStoreApp(name: "invalid", isActive: true, expirationDate: Date(timeIntervalSinceReferenceDate: .nan))]
+        precondition(LCAppExpiry.earliest(in: apps) == nil)
+        apps.append(.init(name: "active", isActive: true, expirationDate: future))
+        precondition(LCAppExpiry.earliest(in: apps)?.name == "active")
+        apps.append(.init(name: "expired", isActive: true, expirationDate: past))
+        precondition(LCAppExpiry.earliest(in: apps)?.name == "expired")
+        precondition(LCAppValidity.remaining(59).title(.simplifiedChinese) == "不足 1 分钟")
+        precondition(LCAppValidity(expiration: Date(timeIntervalSinceReferenceDate: 1e100), now: Date()) == .unknown)
+        precondition(LCAppValidity.remaining(60).title(.simplifiedChinese) == "1 分钟")
+        precondition(LCAppValidity.remaining(3660).title(.simplifiedChinese) == "1 小时 1 分钟")
+        precondition(LCAppValidity.remaining(86399).title(.traditionalChinese) == "23 小時 59 分鐘")
+        precondition(LCAppValidity.remaining(86401).title(.simplifiedChinese) == "1 天")
+        precondition(LCAppValidity.remaining(48 * 3600).title(.simplifiedChinese) == "2 天")
+        precondition(LCAppValidity.remaining(51 * 3600).title(.simplifiedChinese) == "2 天 3 小时")
+        precondition(V3AppLanguage.simplifiedChinese.ui("Home") == "首页")
+        precondition(V3AppLanguage.simplifiedChinese.ui("Profile renewal verified") == "续签已验证")
+        precondition(V3AppLanguage.traditionalChinese.ui("Clear Selection") == "取消選擇")
+        let skipped = "Profile renewal was verified for the attempted targets; 2 running app(s) were skipped. Future launch and certificate trust are not guaranteed."
+        let record = ["result": "profileOnlyRenewed", "detail": V3RefreshRenewalOutcome.profileOnlyRenewed.message + "\n" + skipped,
+                      "technical": "code=1", "post_check_callback": "true"]
+        precondition(LCProblemCardText.historyDetails(record) == record["detail"]! + "\ncode=1\npost_check_callback=true")
+
+        let suite = "test.refresh.dashboard." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var screen = Dashboard(defaults: defaults)
+        defaults.set(future, forKey: "liveContainerAutoRefreshTargetDeadline")
+        precondition(Set(V3AppLanguage.allCases.map(\.chooseRefreshApp)).count == 5)
+        precondition(Set(V3AppLanguage.allCases.map(\.scheduleScope)).count == 5)
+        for language in V3AppLanguage.allCases {
+            screen.dateLocale = Locale(identifier: language.rawValue)
+            let noResult = "No verified result yet. Check Refresh Manager for progress.\nError ID: SS-VERIFY-D046"
+            precondition(language.setupHelp(noResult)?.hasSuffix("SS-VERIFY-D046") == true)
+            precondition(language.setupHelp(noResult + " extra") == nil)
+            precondition(language.setupHelp("Check Refresh Manager, then try Test Refresh again.") != nil)
+            precondition(language.fullResetWarning.contains("Apps"))
+            let sources = V3Localization.string("Sources", language: language)
+            precondition(language.showSourcesTitle.lowercased().contains(sources.lowercased()))
+            let state = language.signingSummary(.compatible)
+            precondition(!state.isEmpty && state != language.signingSummary(.refreshRequired))
+            precondition(language.shortExpiry("12/25").contains("12/25"))
+            precondition(language.deadlineChecked("07:16").contains("07:16"))
+            let times = language.refreshTimes(callback: nil, attempt: past)
+            let formatted = LCAppValidity.dateText(past, language: language)
+            precondition(language.lastVerified(formatted).contains(formatted))
+            precondition(LCProblemCardText.historySummary(record, language: language) == language.skippedRefresh(2))
+            precondition(LCProblemCardText.historySummary(["result":"verified","detail":V3RefreshRenewalOutcome.renewed.message], language: language) == nil)
+            precondition(LCProblemCardText.historySummary(["result":"failed","detail":"provider_dump"], language: language) == nil)
+            let lines = times.split(separator: "\n")
+            precondition(lines.count == 2 && !lines[0].contains(formatted) && lines[1].contains(formatted))
+            precondition(language.missedWindowSummary(nil) == nil)
+            precondition(language.missedWindowSummary("true")! != language.missedWindowSummary("false")!)
+            let raw = "The pairing file is invalid or unreadable."
+            let title = LCProblemCardText.summary(raw + "\nError ID: SS-PAIR-D043", language: language)
+            precondition(title == V3Localization.string(raw, language: language))
+            precondition(!title.contains("SS-PAIR") && !title.isEmpty)
+            for (frequency, key) in [("daily", "Daily"), ("weekly", "Weekly"), ("interval", "Every six hours")] {
+                screen.frequency = frequency
+                let text = screen.scheduleSummary
+                precondition(text.contains(V3Localization.string(key, language: language)))
+                precondition(text.contains(V3Localization.date(future, date: .abbreviated,
+                    time: .shortened, language: language)), "Missing schedule translation: \(text)")
+            }
+        }
+        screen.dateLocale = Locale(identifier: "en")
+        defaults.set(true, forKey: "liveContainerAutoRefreshHostHandoff")
+        precondition(screen.scheduleSummary == "Host Refresh Awaiting Relaunch")
+        defaults.set(false, forKey: "liveContainerAutoRefreshHostHandoff")
+        defaults.set(true, forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty")
+        precondition(screen.scheduleSummary == "Automatic refresh needs checking")
+        defaults.set(false, forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty")
+        defaults.set(past, forKey: "liveContainerAutoRefreshTargetDeadline")
+        precondition(screen.scheduleSummary == "Every six hours")
+        screen.enabled = false
+        precondition(screen.scheduleSummary == "Scheduled refresh disabled")
+        V3SharedRefreshStore.isAvailable = false
+        precondition(screen.scheduleSummary == "Scheduled Refresh Unavailable")
+    }
+}
+'''
