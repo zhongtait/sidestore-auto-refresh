@@ -1,5 +1,15 @@
 import Combine
 
+@MainActor enum V3VPNApp {
+    static var isInstalled = true
+    static var isConnected = true
+}
+
+@MainActor enum V3ScreenAwake {
+    static func hold() {}
+    static func release() {}
+}
+
 enum V3SharedRefreshStore {
     static let name = "test.apps." + UUID().uuidString
     static let defaults = UserDefaults(suiteName: name)!

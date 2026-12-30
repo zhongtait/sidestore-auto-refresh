@@ -3,20 +3,26 @@
 private extension V3UnifiedTabs {
     // Recovery actions and the Apps URL handler can also request the Sources tab.
     var visibleTab: LCTabIdentifier {
-        !showSources && sharedModel.selectedTab == .sources ? .settings : sharedModel.selectedTab
+        (!showSources || V3ContainerPlacement.isSecondary) && sharedModel.selectedTab == .sources ? .settings : sharedModel.selectedTab
     }
 
     var showInlineIssue: Bool {
-        status.error != nil && !status.hasUncertainInstallCancellation &&
+        !status.setupPresented && status.error != nil && !status.hasUncertainInstallCancellation &&
             status.unresolvedOperationRecovery == nil && status.unresolvedDirectRecovery == nil &&
             status.unresolvedRefreshRecoveryRunID == nil && !status.unresolvedRecoveryJournalUnreadable
     }
 
     var dashboardTabs: some View {
         TabView(selection: Binding(get: { visibleTab }, set: { sharedModel.selectedTab = $0 })) {
-            V3HomeView(showSources: showSources) { scope in
-                appSearch.open(scope)
-                sharedModel.selectedTab = .apps
+            Group {
+                if V3ContainerPlacement.isSecondary {
+                    V3SecondaryHomeView()
+                } else {
+                    V3HomeView(showSources: showSources) { scope in
+                        appSearch.open(scope)
+                        sharedModel.selectedTab = .apps
+                    }
+                }
             }
             .tabItem {
                 Label {
@@ -25,7 +31,7 @@ private extension V3UnifiedTabs {
             }.tag(LCTabIdentifier.home)
             LCAppListView().environmentObject(appSearch)
                 .tabItem { Label("Apps", systemImage: "square.stack.3d.up.fill") }.tag(LCTabIdentifier.apps)
-            if showSources {
+            if showSources && !V3ContainerPlacement.isSecondary {
                 V3SourcesView(sourceOpenRequestLedger: $sourceOpenRequestLedger)
                     .tabItem { Label("Sources", systemImage: "books.vertical") }.tag(LCTabIdentifier.sources)
             }

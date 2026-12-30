@@ -62,7 +62,7 @@ def patch_shell(shell: str, home: str) -> str:
     policy = region(home, "    /// Derived from the same authoritative facts",
                     "    var body: some View {\n        NavigationView {")
     links = region(home, '                Section("Status & Identity") {',
-                   '                Section("Background Refresh") {')
+                   '                Section("Automatic Refresh") {')
     for label, icon in (("Signing Status", "signature"), ("Pairing Status", "link")):
         title = f'                            Label("{label}", systemImage: "{icon}")'
         links = replace(links, '                        HStack {\n' + title + '\n                            Spacer()',
@@ -83,7 +83,7 @@ def patch_shell(shell: str, home: str) -> str:
                             .foregroundColor(.accentColor)'''
     shell = replace(shell, icon, "                        V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 56)")
     detail = region(shell, "struct V3SideStoreAppDetail: View {", "struct V3SourcesView: View {")
-    expiration = region(detail, "                    if let expiration = app.expirationDate {",
+    expiration = region(detail, '                    HStack {\n                        Label("Expires",',
                         '                }\n                Section("Actions")')
     shell = replace(shell, expiration, '''                    if let expiration = LCAppValidity.expiration(of: app, stale: status.isStale) {
                         Label {
@@ -171,26 +171,33 @@ def patch_refresh_controls(shell: str) -> str:
                    "\n    }\n\n    private func monitorRun(")
     begin = replace(begin, '"origin": "home"', '"origin": origin')
     begin = replace(begin, " origin=home health=", r" origin=\(origin) health=")
+    begin = replace(begin, "            return\n        }\n        steps =", "            return\n        }\n        self.origin = origin\n        steps =")
     monitor = region(original, "    private func monitorRun(", "    private func retryFailedAttempt()")
     monitor = replace(monitor, "    private func acknowledge()", "    func acknowledge()")
     monitor = replace(monitor, "        copied = false", "        skipped = 0")
+    monitor = replace(monitor, "        wentOnWithVPN = false\n", "")
     monitor = replace(monitor, "            message = attempt.terminalMessage\n",
-                      "            message = attempt.terminalMessage\n            verified(skipping: skippedCount)\n")
+                      "            message = attempt.terminalMessage\n            skipped = skippedCount\n")
+    monitor = replace(monitor, "    private func inspectSchedulerState()", "    func inspectSchedulerState()")
     dialog = region(original, '        .confirmationDialog("Acknowledge this uncertain attempt?',
-                    "        .onChange(of: health)")
-    dialog = replace(dialog, "V3LocalizedText(V3RefreshUncertaintyAcknowledgmentPolicy.blockedMessage)",
-                     "Text(verbatim: language.uncertainHelp)")
+                    "        .sheet(isPresented: $showDiagnosticsPreview)")
     dialog = replace(dialog, '.confirmationDialog("Acknowledge this uncertain attempt?",',
                      '.confirmationDialog(Text(verbatim: language.ui("Acknowledge this uncertain attempt?")),')
     check = region(original, '        if defaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID")',
                    "        guard attempt.phase == .idle")
     recovery = region(original, "    private func openFailureRecovery(", "\n}\n")
+    recovery = replace(recovery, "            acknowledge() // Refresh All is free again as soon as the file is there.",
+                       "            refresh.acknowledge() // Let pairing return to an idle action.")
     recovery = replace(recovery, "        default: break", '''        case "sources": status.sourcesPresented = true
         default: break''')
+    rows = region(original, "    @ViewBuilder\n    private func targetRow(", "    private func checkAgain()")
+    actions = region(original, "    private func checkAgain()", "    private func start()")
+    actions = actions.replace("private func ", "func ")
     controls = REFRESH_CONTROLS.read_text(encoding="utf-8")
     for key, block in {
         "        // LC_BEGIN_REQUEST": begin,
-        "    // LC_CORRELATED_MONITOR": monitor,
+        "    // LC_CORRELATED_MONITOR": actions + monitor,
+        "    // LC_TARGET_ROWS": rows,
         "        // LC_UNCERTAINTY_DIALOG": dialog,
         "        // LC_UNCERTAINTY_CHECK": replace(check, "if defaults.string(",
                                                    "if activity.uncertain || V3SharedRefreshStore.defaults.string("),
@@ -261,58 +268,21 @@ def patch_refresh_controls(shell: str) -> str:
 def patch_operation_sheet(shell: str) -> str:
     original = region(shell, "struct V3OperationSheet: View {", "struct V3PromptSection: View {")
     sheet = original
-    # Poll, cancel and retry replies must use the same evidence rules. Never
-    # change the command in the backend request or its recovery record.
-    for check, count in (("blocksRetry", 3), ("requiresDeviceCheck", 5), ("stopTerminalPolling", 1)):
-        call = f"V3DirectProfileVerificationPolicy.{check}(reply, operation: request.operation)"
-        if sheet.count(call) != count:
-            raise ValueError(f"Unexpected number of {check} checks in the operation sheet")
-        sheet = sheet.replace(call, call.replace("request.operation", "profileOperation(reply)"))
-    sheet = replace(sheet, "    @State private var copied = false", '''    @State private var recordedSelectionCompletion = false
-    var refreshActivity = LCRefreshActivity()
-    private func profileOperation(_ reply: [String: Any]) -> String {
-        LCSelectedRefresh.profileOperation(request.operation, reply: reply)
-    }
-    private var selectedResult: V3RefreshRenewalOutcome {
-        guard terminalBackendSettled == true, !needsDeviceConfirmation else { return .unconfirmed }
-        return directRenewalOutcome ?? .unconfirmed
-    }
-    private var verifiedSelection: Bool {
-        request.operation == "refreshApp" && state == "completed" && selectedResult.isVerified
-    }''')
-    sheet = replace(sheet, "                whatToDo = cancellation.whatToDo",
-                    '''                whatToDo = request.operation == "refreshApp" && profileMutationObserved
-                    ? "Review the observed profile validity and signing setup before another action. No automatic retry will occur."
-                    : cancellation.whatToDo''')
+    # The upstream verifier now recognizes refreshApp directly. Keep its
+    # retry, reconciliation, VPN and diagnostic paths for every operation.
+    sheet = replace(sheet, "    @State private var copied = false", "\n".join((
+        "    @State private var copied = false",
+        "    @State private var recordedSelectionCompletion = false",
+        "    private var refreshActivity = LCRefreshActivity()",
+        "    private var verifiedSelection: Bool {",
+        '        request.operation == "refreshApp" && state == "completed" &&',
+        "            resultConfirmed && terminalBackendSettled == true && !completionAwaitingSettlement &&",
+        "            directRenewalOutcome?.isVerified == true",
+        "    }",
+    )))
     sheet = replace(sheet, '    private var retryAllowed: Bool {', '''    private var retryAllowed: Bool {
         if request.operation == "refreshApp" && (needsDeviceConfirmation || !refreshActivity.canSelectApp ||
             status.refreshPrerequisite.blocksTargetedRefresh || status.manualRefresh.isBusy) { return false }''')
-    sheet = replace(sheet, '        case "connection": return "Open Connection Settings"',
-                    '''        case "connection": return "Open Connection Settings"
-        case "pairing": return "Open Pairing File"''')
-    sheet = replace(sheet, "                        if let outcome = directRenewalOutcome, !outcome.isVerified {",
-                    '''                        if request.operation == "refreshApp", state == "completed" {
-                            Label {
-                                Text(verbatim: V3AppLanguage.resolve(displayLocale.identifier).ui(
-                                    terminalBackendSettled == true ? selectedResult.title : "Checking result..."))
-                            } icon: {
-                                Image(systemName: verifiedSelection ? "checkmark.circle.fill" : "exclamationmark.circle")
-                            }
-                                .foregroundColor(verifiedSelection ? .green : .orange)
-                        } else if let outcome = directRenewalOutcome, !outcome.isVerified {''')
-    settlement = "        switch V3OperationCompletionPolicy.disposition(state: \"completed\","
-    sheet = replace(sheet, settlement, '''        if request.operation == "refreshApp" {
-            directRenewalOutcome = LCSelectedRefresh.outcome(reply, settled: terminalBackendSettled, uncertain: outcomeUnknown)
-        }
-''' + settlement)
-    sheet = replace(sheet, '''            if wasAwaitingSettlement && !completionAwaitingSettlement { status.reload() }''',
-                    '''            if wasAwaitingSettlement && !completionAwaitingSettlement {
-                recordRefresh("completed", message)
-                status.reload()
-            }''')
-    sheet = replace(sheet, '''            // Terminal success stays visible until the user presses Done.
-            // Auto-dismissing here made successful fast operations look like
-            // nothing happened.''', '''            // Only verified, settled single-app renewals close automatically.''')
     sheet = replace(sheet, '        .interactiveDismissDisabled(true)', '''        .interactiveDismissDisabled(true)
         .task(id: verifiedSelection) {
             guard verifiedSelection else { return }
@@ -322,39 +292,18 @@ def patch_operation_sheet(shell: str) -> str:
             acknowledgeAndDismiss()
         }''')
     sheet = replace(sheet, '        NotificationCenter.default.post(name: Notification.Name("V3TargetedRefreshResult"), object: nil,',
-                    '''        if result == "completed" {
-            // A final poll and the Done path can both return the same completion.
-            guard !recordedSelectionCompletion, !completionAwaitingSettlement else { return }
+                    '''        let settledCompletion = state == "completed" && !completionAwaitingSettlement && terminalBackendSettled == true
+        if state == "completed" {
+            guard settledCompletion, !recordedSelectionCompletion else { return }
             recordedSelectionCompletion = true
         }
-        let outcome = selectedResult
-        let result = result == "completed" ? (outcome == .renewed ? "verified" : outcome.rawValue) : result
-        let detail = state == "completed" ? outcome.message : detail
+        let result = verifiedSelection && directRenewalOutcome == .renewed ? "verified" : result
         NotificationCenter.default.post(name: Notification.Name("V3TargetedRefreshResult"), object: nil,''')
-    sheet = replace(sheet, '''                if !message.isEmpty {
-                    Section("What happened") {''', '''                if !message.isEmpty && !verifiedSelection {
-                    Section("What happened") {''')
-    sheet = replace(sheet, '''                        V3LocalizedText(message)
-                            .font(.footnote)''', '''                        let summary = request.operation == "refreshApp" && state == "completed"
-                            && !needsDeviceConfirmation ? selectedResult.message : message
-                        Text(verbatim: LCProblemCardText.summary(summary, language: .resolve(displayLocale.identifier)))
-                            .font(.footnote)''')
-    sheet = replace(sheet, '''                            V3LocalizedText(whatToDo).font(.footnote)''',
-                    '''                            if request.operation == "refreshApp", state == "completed",
-                               terminalBackendSettled == true, !needsDeviceConfirmation {
-                                // The existing Done path drains the deferred snapshot after dismissal.
-                                Button("Reload Status") { acknowledgeAndDismiss() }.disabled(isTransitioning)
-                            } else {
-                                V3LocalizedText(whatToDo).font(.footnote)
-                            }''')
-    diagnostics = region(sheet, "                    if !technicalDetails.isEmpty {", "                }\n            }\n            .listStyle(.insetGrouped)")
-    sheet = replace(sheet, diagnostics, r'''                    if !technicalDetails.isEmpty || message.contains("\nError ID: ") {
-                        Section {
-                            LCDiagnosticDisclosure(details: V3DiagnosticCopy.details(visibleMessage: message,
-                                technical: technicalDetails.isEmpty ? message : technicalDetails))
-                        }
-                    }
-''')
+    sheet = replace(sheet, "            if wasAwaitingSettlement && !completionAwaitingSettlement { status.reload() }",
+                    '''            if wasAwaitingSettlement && !completionAwaitingSettlement {
+                recordRefresh(directRenewalOutcome?.rawValue ?? "completed", message)
+                status.reload()
+            }''')
     return replace(shell, original, sheet)
 
 
@@ -391,10 +340,11 @@ def patch_tabs(shell: str) -> str:
             }
         })
         .fullScreenCover(item: $status.presentation''')
-    shell = replace(shell, 'isPresented: Binding(get: { status.error != nil },',
-                    'isPresented: Binding(get: { status.error != nil && !showInlineIssue },')
+    shell = replace(shell, 'isEnabled: !status.setupPresented))',
+                    'isEnabled: !status.setupPresented && !showInlineIssue))')
     route = '        if url.host?.lowercased() == "source" {\n'
-    return replace(shell, route, route + '''            guard showSources else {
+    return replace(shell, route, route + '''            guard !V3ContainerPlacement.isSecondary else { return }
+            guard showSources else {
                 showSourcesHint = true
                 sharedModel.selectedTab = .settings
                 return
@@ -437,8 +387,9 @@ def patch_app_list(view: str) -> str:
         return [GridItem(.adaptive(''')
     view = replace(view, "LazyVGrid(columns: gridColumns, spacing: 16)",
                    "LazyVGrid(columns: gridColumns, spacing: typeSize.isAccessibilitySize ? 16 : 8)")
-    view = replace(view, "                V3InstalledAppsSection(query: searchContext.debouncedQuery)",
-                   "                library")
+    view = replace(view, '''                if !V3ContainerPlacement.isSecondary {
+                    V3InstalledAppsSection(query: searchContext.debouncedQuery)
+                }''', "                library")
     collection = region(view, "                renderAppCollection(apps: filteredApps)\n",
                         "            }\n            .navigationBarProgressBar(show:$installprogressVisible")
     view = replace(view, collection, "")
@@ -528,7 +479,7 @@ def patch_settings(settings: str, home: str) -> str:
     native = groups(
         original,
         controls='                Section {\n                    Toggle("Show Return Button"',
-        refresh='                Section {\n                    NavigationLink { LCEmbeddedSideStoreRefreshView()',
+        refresh='                if !V3ContainerPlacement.isSecondary {\n                    Section {\n                        NavigationLink { LCEmbeddedSideStoreRefreshView()',
         certificates='                if sharedModel.multiLCStatus != 2 {\n                    Section{',
         runtime='                if (store != .Unknown && store != .ADP)',
         appearance='                Section{\n                    // LC_APP_LAYOUT_PATCH_V1',
@@ -582,7 +533,7 @@ def patch_settings(settings: str, home: str) -> str:
     for key in ("jitlessDiagnose", "dynamicColors.desc", "FrameIcon", "FrameIconDesc", "multiLC",
                 "multiLCDesc", "multitaskDesc", "jitEnabler", "JitDesc", "silentSwitchApp",
                 "silentSwitchAppDesc", "silentOpenWebPage", "silentOpenWebPageDesc", "strictHidingDesc",
-                "dontSign", "dontSignDesc"):
+                "dontSign"):
         old = f'Text("lc.settings.{key}".loc)'
         if hub.count(old) != (2 if key == "jitlessDiagnose" else 1):
             raise ValueError(f"Unexpected number of Settings labels for {key}")
@@ -691,29 +642,26 @@ def patch_refresh(view: str) -> str:
     view = replace(view, "    private var manualRefreshBlocked: Bool {", '''    private var manualRefreshBlocked: Bool {
         if route.app != nil || activity.running || activity.uncertain { return true }''')
     old = region(view, '            Section("Status") {', "            historySection\n")
-    copy = region(old, "                    // LC_LAUNCH_REFRESH_POLICY_V4: do not attach",
-                  "                }\n                if !uncertainMutation.isEmpty")
-    gate = "                // V3_REFRESH_PREREQUISITE_POLICY_V1: manual refresh"
-    toggle = region(old, '                Toggle("Scheduled refresh"', gate)
-    controls = region(old, '                Picker("Frequency"',
-                      '                if frequency != "interval" {\n                    let language =')
-    controls = replace(controls, 'DatePicker("Target time (local)", selection: time, displayedComponents: .hourAndMinute).disabled(!enabled)',
-                       '''DatePicker(selection: time, displayedComponents: .hourAndMinute) {
+    copy = region(old, '                Button(LocalizedStringKey(copied ? "Copied" : "Copy Refresh Diagnostics"))',
+                  '            }\n            Section {\n                // V3_REFRESH_PREREQUISITE_POLICY_V1')
+    toggle = region(old, '                Toggle("Refresh automatically"', '                Picker("How often"')
+    controls = region(old, '                Picker("How often"',
+                      '                if frequency != "interval" {\n                    DatePicker')
+    controls += '''                if frequency != "interval" {
+                    DatePicker(selection: time, displayedComponents: .hourAndMinute) {
                         Text(verbatim: language.ui("Target time (local)"))
-                    }''')
-    weekly = "A weekly schedule can be too late for free-account signing. Prefer daily refresh."
-    controls = replace(controls, f'Text("{weekly}")', f'Text(verbatim: language.ui("{weekly}"))')
-    warnings = region(old, '                Button("Allow refresh notifications")',
-                      '            }\n            if let result = defaults.string')
-    warning = ("Warnings require permission. A deadline warning asks you to check an unconfirmed refresh; "
-               "it cannot diagnose a task that never ran.")
-    warnings = replace(warnings, f'Text("{warning}")', f'Text(verbatim: language.ui("{warning}"))')
-    warnings = replace(warnings, 'Button("Enable optional deadline alarm")',
-                       'Button(language.ui("Enable optional deadline alarm"))')
+                    }
+                }
+'''
+    warnings = old[unique(old, '                Button("Allow refresh notifications")'):].rstrip().removesuffix('            }')
+    needs = region(old, '            Section {\n                V3NumberedSteps(steps: V3AutomaticRefreshNeeds.steps(',
+                   '            Section("Notifications")')
     schedule = SCHEDULE_SECTIONS.substitute(
         toggle=toggle.rstrip(),
         controls=indent(controls.rstrip(), "    "), warnings=indent(warnings.rstrip(), "    "),
     )
+    schedule = replace(schedule, '            Section {\n                if enabled && !sharedStoreUnavailable {',
+                       needs + '            Section {\n                if enabled && !sharedStoreUnavailable {')
     manager = replace(REFRESH_MANAGER.read_text(encoding="utf-8"), "    // LC_SCHEDULE_SECTIONS", schedule)
     view = replace(view, old + "            historySection\n",
                    REFRESH_SECTIONS.substitute(copy=indent(copy.rstrip(), "    "))) + "\n" + manager
@@ -739,14 +687,8 @@ def patch_refresh(view: str) -> str:
                     LCDiagnosticDisclosure(details: details)
                 }
 ''')
-    return replace(view, '''                HStack(spacing: 4) {
-                    V3LocalizedText(LiveContainerRefreshHistoryPresentation.sourceKey(entry.values["source"]))
-                    Text(verbatim: "-")
-                    V3LocalizedText(LiveContainerRefreshHistoryPresentation.resultKey(entry.values["result"]))
-                }''', '''                Text(verbatim: language.ui(LiveContainerRefreshHistoryPresentation.resultKey(entry.values["result"])))
-                    .font(.subheadline.weight(.semibold))
-                Text(verbatim: language.ui(LiveContainerRefreshHistoryPresentation.sourceKey(entry.values["source"])))
-                    .font(.caption).foregroundColor(.secondary)''')
+    # Keep the upstream direction-aware history title.
+    return view
 
 
 def patch_return_control(source: str) -> str:

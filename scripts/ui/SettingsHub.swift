@@ -251,35 +251,39 @@ private extension LCSettingsView {
     var displayLanguage: V3AppLanguage { .resolve(selectedDisplayLocale.identifier) }
 
     @ViewBuilder var settingsHub: some View {
-        Section {
-            accountLink
-            Button {
-                NSLog("[V3_SETUP] OPEN source=settings")
-                sideStoreStatus.setupPresented = true
-            } label: {
-                row(Text("Setup Assistant"), icon: "checklist", color: .teal)
+        if V3ContainerPlacement.isSecondary {
+            Section { V3SecondaryContainerNotice() }
+        } else {
+            Section {
+                accountLink
+                Button {
+                    NSLog("[V3_SETUP] OPEN source=settings")
+                    sideStoreStatus.setupPresented = true
+                } label: {
+                    row(Text("Setup Assistant"), icon: "checklist", color: .teal)
+                }
             }
-        }
 
-        Section {
-            pairingLink
-            NavigationLink {
-                V3ConnectionView().environmentObject(sideStoreStatus)
-            } label: {
-                row(Text("Connection"), icon: "network", color: .blue)
+            Section {
+                pairingLink
+                NavigationLink {
+                    V3ConnectionView().environmentObject(sideStoreStatus)
+                } label: {
+                    row(Text("Connection"), icon: "network", color: .blue)
+                }
+                NavigationLink {
+                    V3RefreshDetailView(status: sideStoreStatus)
+                } label: {
+                    row(Text("Refresh, Schedule and History"), icon: "clock.arrow.circlepath", color: .indigo)
+                }
+            } header: {
+                Text(verbatim: displayLanguage.refreshGroupTitle)
             }
-            NavigationLink {
-                V3RefreshDetailView(status: sideStoreStatus)
-            } label: {
-                row(Text("Refresh, Schedule and History"), icon: "clock.arrow.circlepath", color: .indigo)
-            }
-        } header: {
-            Text(verbatim: displayLanguage.refreshGroupTitle)
         }
 
         Section {
             page(Text("Apps and Data"), icon: "externaldrive.fill", color: .blue) {
-                sideStoreRows(.apps)
+                if !V3ContainerPlacement.isSecondary { sideStoreRows(.apps) }
                 dataManagement
             }
             page(Text(verbatim: displayLanguage.behaviorTitle), icon: "hand.raised.fill", color: .teal) {
@@ -309,7 +313,7 @@ private extension LCSettingsView {
                 }
             }
             page(Text("Guest Runtime"), icon: "cpu", color: .indigo) {
-                sideStoreRows(.runtime)
+                if !V3ContainerPlacement.isSecondary { sideStoreRows(.runtime) }
                 runtime
             }
         } header: {
@@ -317,11 +321,13 @@ private extension LCSettingsView {
         }
 
         Section {
-            page(Text("Services"), icon: "server.rack", color: .indigo) {
-                sideStoreRows(.services)
-            }
-            page(Text("Diagnostics"), icon: "waveform.path.ecg", color: .pink) {
-                sideStoreRows(.diagnostics)
+            if !V3ContainerPlacement.isSecondary {
+                page(Text("Services"), icon: "server.rack", color: .indigo) {
+                    sideStoreRows(.services)
+                }
+                page(Text("Diagnostics"), icon: "waveform.path.ecg", color: .pink) {
+                    sideStoreRows(.diagnostics)
+                }
             }
             page(Text("About"), icon: "info.circle.fill", color: .gray) {
                 about

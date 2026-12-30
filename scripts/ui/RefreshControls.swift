@@ -51,6 +51,10 @@ final class LCManualRefresh: ObservableObject {
     @Published private(set) var diagnostics = ""
     @Published private(set) var terminalFailure: V3OperationFailureDetails?
     @Published private(set) var skipped = 0
+    @Published private(set) var steps: V3OperationSteps?
+    @Published private(set) var connectionProblem: V3ConnectionProblem?
+    @Published private(set) var cancellationRequested = false
+    private(set) var origin = "home"
     private var monitor: Task<Void, Never>?
     private let defaults = V3SharedRefreshStore.defaults
     private var health: String { defaults.string(forKey: "liveContainerAutoRefreshHealthState") ?? "UNKNOWN" }
@@ -64,7 +68,8 @@ final class LCManualRefresh: ObservableObject {
         guard attempt.phase == .failed else { return false }
         // A missing start record is different from a started run without a verified result.
         guard let terminalFailure else { return runID.isEmpty }
-        return [.allowed, .unknown].contains(terminalFailure.retryDisposition)
+        return [.allowed, .unknown].contains(terminalFailure.retryDisposition) ||
+            (terminalFailure.retryDisposition == .prerequisite && connectionProblem?.canTryAgain == true)
     }
     private var available: Bool {
         attempt.phase == .idle && !LCRefreshActivity.running(activeRun, health) &&
@@ -95,17 +100,6 @@ final class LCManualRefresh: ObservableObject {
         // LC_BEGIN_REQUEST
     }
 
-    private func verified(skipping count: Int) {
-        skipped = count
-        guard count == 0 else { return }
-        let expected = requestID
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let self, self.requestID == expected, self.attempt.phase == .completed else { return }
-            self.acknowledge()
-        }
-    }
-
     // LC_CORRELATED_MONITOR
 }
 
@@ -118,6 +112,10 @@ struct V3RefreshAllButton: View {
     @State private var uncertaintyTicket: V3RefreshUncertaintyTicket?
     @State private var showUncertaintyAcknowledgment = false
     @State private var uncertaintyNotice = ""
+    @State private var showDiagnosticsPreview = false
+    @State private var showRefreshReconciliation = false
+    @State private var waitingForVPN = false
+    @State private var resumedWithVPN = false
     var installedCount: Int? = nil
     var origin = "home"
     var route: LCRefreshRoute? = nil
@@ -152,6 +150,25 @@ struct V3RefreshAllButton: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!canStart)
             }
+            if let steps = refresh.steps, refresh.isBusy, !refresh.attempt.monitorExpired {
+                V3OperationStepList(steps: steps, state: "working",
+                    note: steps.current == .network && V3VPNApp.isInstalled
+                        ? "If LocalDevVPN is off, it opens by itself. Come back here when it is connected." : "")
+            }
+            if refresh.attempt.monitorExpired && !refresh.attempt.isTerminal {
+                V3LocalizedText("The monitoring window ended before a confirmed result. The refresh may still be running; nothing is confirmed.")
+                    .font(.footnote).foregroundColor(.orange)
+                HStack {
+                    Button("Check Again") { refresh.checkAgain() }.font(.caption)
+                    Button("Stop Waiting") { refresh.acknowledge() }.font(.caption)
+                }
+            }
+            if refresh.isBusy {
+                Button(role: .destructive) { refresh.requestCancellation() } label: {
+                    Text(refresh.cancellationRequested ? "Cancellation Requested" : "Cancel Refresh")
+                }
+                .font(.caption).disabled(refresh.cancellationRequested)
+            }
             if activity.health == "HOST_REFRESH_AWAITING_RELAUNCH" && !refresh.isTerminal {
                 Label {
                     Text(verbatim: language.ui("Host Refresh Awaiting Relaunch"))
@@ -166,6 +183,26 @@ struct V3RefreshAllButton: View {
         }
         .buttonStyle(.borderless)
         // LC_UNCERTAINTY_DIALOG
+        .sheet(isPresented: $showDiagnosticsPreview) {
+            V3DiagnosticPreviewSheet(title: "Refresh Diagnostics",
+                text: V3DiagnosticCopy.details(visibleMessage: refresh.message, technical: refresh.diagnostics))
+        }
+        .goesOnWithVPN(after: refresh.attempt.phase == .failed && refresh.canRetry && !resumedWithVPN
+            ? refresh.connectionProblem : nil, waiting: $waitingForVPN) {
+            let previous = refresh.attempt.requestID
+            retry()
+            guard refresh.attempt.requestID != previous, refresh.isBusy else { return false }
+            resumedWithVPN = true
+            return true
+        }
+        .onChange(of: activity.health) { _ in
+            status.reload(manual: false)
+            if refresh.isBusy { refresh.inspectSchedulerState() }
+        }
+        .onChange(of: activity.activeRun) { run in
+            if refresh.isBusy { refresh.inspectSchedulerState() }
+            if run.isEmpty { status.reload(manual: false) }
+        }
         .onChange(of: busy) { running in
             if running { uncertaintyNotice = "" }
         }
@@ -252,19 +289,27 @@ struct V3RefreshAllButton: View {
         if !uncertaintyNotice.isEmpty {
             Text(verbatim: LCProblemCardText.summary(uncertaintyNotice, language: language)).font(.footnote).foregroundColor(.orange)
         }
-        if refresh.attempt.phase == .completed && refresh.skipped == 0 {
-            Label {
-                Text(verbatim: language.ui("Refresh verified"))
-            } icon: { Image(systemName: "checkmark.circle.fill") }
-                .font(.subheadline.weight(.semibold)).foregroundColor(.green)
-                .frame(maxWidth: .infinity)
-        } else if refresh.isTerminal {
+        if refresh.isTerminal {
             LCProblemCard(title: refresh.skipped > 0 ? language.skippedRefresh(refresh.skipped) :
                     LCProblemCardText.summary(refresh.message, language: language),
-                guidance: refresh.terminalFailure.map { V3Localization.prose($0.recommendedAction, language: language) },
+                guidance: refresh.connectionProblem == nil ? refresh.terminalFailure.map {
+                    V3Localization.prose($0.recommendedAction, language: language)
+                } : nil,
                 diagnostics: V3DiagnosticCopy.details(visibleMessage: refresh.message, technical: refresh.diagnostics),
-                dismiss: refresh.acknowledge) {
+                dismiss: { resumedWithVPN = false; refresh.acknowledge() }) {
+                if let counts = refresh.attempt.counts {
+                    Text(verbatim: V3RefreshResultText.counts(counts, language: language))
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(counts.isFullyVerified ? .green : .orange)
+                        .accessibilityLabel(Text(verbatim: V3RefreshResultText.spokenCounts(counts, language: language)))
+                }
+                ForEach(refresh.attempt.targets) { row in targetRow(row) }
+                if let problem = refresh.connectionProblem {
+                    V3ConnectionHelp(problem: problem, next: waitingForVPN ? .goesOnByItself
+                        : refresh.canRetry ? .tryAgain : .startAgain)
+                }
                 if refresh.attempt.phase == .failed { recoveryActions }
+                Button("Preview Diagnostics") { showDiagnosticsPreview = true }.font(.caption)
             }
         } else if status.refreshPrerequisite.blocksRefresh {
             LCProblemCard(title: V3Localization.prose(status.pairing, language: language),
@@ -283,7 +328,19 @@ struct V3RefreshAllButton: View {
     }
 
     @ViewBuilder private var recoveryActions: some View {
-        if activity.uncertain {
+        if refresh.terminalFailure?.requiresReconciliation == true,
+           status.unresolvedRefreshRecoveryRunID != nil {
+            Button("Reconcile After Checking Device") { showRefreshReconciliation = true }
+                .confirmationDialog("Reconcile the previous refresh?", isPresented: $showRefreshReconciliation,
+                                    titleVisibility: .visible) {
+                    Button("I checked; clear the refresh hold", role: .destructive) {
+                        status.reconcileLostRefreshAfterDeviceCheck()
+                    }
+                    Button("Keep waiting", role: .cancel) {}
+                } message: {
+                    Text("Only continue after confirming SideStore is no longer refreshing apps on the device.")
+                }
+        } else if activity.uncertain {
             Button("Reload Status") { status.reload() }.disabled(status.loading)
         } else if let failure = refresh.terminalFailure {
             if let destination = failure.recoveryDestination, let title = failure.recoveryActionTitle {
@@ -314,5 +371,6 @@ struct V3RefreshAllButton: View {
         refresh.start(status: status, origin: origin)
     }
 
+    // LC_TARGET_ROWS
     // LC_FAILURE_RECOVERY
 }

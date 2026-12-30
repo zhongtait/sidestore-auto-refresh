@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from textwrap import indent
 import unittest
 
 from scripts import patch_anisette_client_config as client_config
@@ -21,7 +20,7 @@ from tests.support.product_sources import declaration_end
 
 
 OWNER = Path(__file__).resolve().parents[2] / "LiveContainer"
-PIN = "5d2498d4dfffa14c031ca1481ab9f3417bfccc3f"
+PIN = "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34"
 VIEWS = (dashboard.SHELL, dashboard.REFRESH, dashboard.SETTINGS, dashboard.APP_LIST)
 
 
@@ -41,10 +40,17 @@ def refresh_types(shell, support):
         dashboard.region(support, "public struct CombinedRefreshTargetPlan:", "enum V3SharedAppGroup {"),
         *(declaration(shell, signature) for signature in (
             "enum V3RefreshAllPhase:", "enum V3RefreshAllTerminalEvidencePolicy {",
+            "struct V3RefreshAllTargetRow:", "struct V3RefreshAllOutcomeCounts:",
+            "enum V3MutationReconciliationPolicy {", "enum V3OperationPhase:",
             "struct V3RefreshAllAttemptState {", "enum V3RefreshAllFailureDiagnostics {",
             "enum V3RefreshPrerequisiteState:", "enum V3RefreshPrerequisiteKind:",
             "struct V3RefreshPrerequisite:", "enum V3RetryDisposition:", "struct V3OperationFailureDetails {",
             "enum V3AppIdentity:", "struct V3SideStoreApp:", "enum LCAppScope:", "enum LCAppRefreshTarget:",
+        )),
+        pinned("LiveContainerSwiftUI/Models/V3SignInReport.swift"),
+        *(declaration(pinned("LiveContainerSwiftUI/Models/V3ConnectionGuide.swift"), signature) for signature in (
+            "enum V3ConnectionProblem:", "enum V3WireGuardTip {", "enum V3ConnectionNextStep:",
+            "enum V3ConnectionLink:", "struct V3OperationSteps:",
         )),
         dashboard.region(shell, "struct LCRefreshActivity:", "struct V3RefreshAllButton:"),
     ])
@@ -85,7 +91,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("refresh.startSelected(target.identifier, status: status)", shell)
         self.assertIn('V3RefreshAllButton(origin: "refreshManager", route: route)', manager)
         self.assertIn(declaration(old_manager, "private func notifyManualRefresh()"), manager)
-        self.assertIn(indent(launch.COPY_NEW, "    "), manager)
+        self.assertIn(launch.COPY_V602_NEW, manager)
         history = declaration(manager, "private var historySection:")
         self.assertIn("ForEach(history) { entry in historyRow(entry) }", history)
         self.assertNotIn(".prefix(", history)
@@ -279,8 +285,9 @@ class RefreshDashboardTests(unittest.TestCase):
             self.assertIn("displayLanguage." + title, hub)
         self.assertIn("$showSources", declaration(settings, "var appearance: some View"))
         behavior = declaration(settings, "var behavior: some View")
-        for key in ("silentSwitchAppDesc", "strictHidingDesc", "dontSignDesc"):
+        for key in ("silentSwitchAppDesc", "strictHidingDesc"):
             self.assertIn(f'displayLanguage.ui("lc.settings.{key}")', behavior)
+        self.assertIn('V3OnScreenText.of("lc.settings.dontSignDesc".loc, language: .selected)', behavior)
         bindings = r"\$[a-zA-Z]\w*"
         self.assertCountEqual(re.findall(bindings, before) + ["$showSources", "$fullResetAlert", "$mode", "$delay",
             "$style", "$opacity", "$confirmReset", "$returnTintRGB", "$returnBackgroundRGB"], re.findall(bindings, after))
@@ -310,6 +317,8 @@ class RefreshDashboardTests(unittest.TestCase):
         source = self.root / "tabs.swift"
         source.write_text("import Foundation\n"
                           + declaration((self.root / dashboard.SHARED).read_text(), "public enum LCTabIdentifier:") + "\n"
+                          + declaration(pinned("LiveContainerSwiftUI/Utilities/Shared.swift"),
+                                        "enum V3ContainerPlacement:") + "\n"
                           + declaration(manager, "struct LCRefreshRoute") + "\n"
                           + declaration(manager, "private enum LCRefreshResultStyle") + "\n"
                           + TAB_HARNESS.replace("/*selection*/", declaration(shell, "var visibleTab: LCTabIdentifier"))
@@ -359,6 +368,10 @@ class RefreshDashboardTests(unittest.TestCase):
 
 TAB_HARNESS = r'''
 enum Color { case green, red, orange, secondary }
+enum LCUtils {
+    static var scheme = "livecontainer"
+    static func appUrlScheme() -> String? { scheme }
+}
 struct V3SideStoreApp {
     let identifier: String
     var bundleID = "org.example.one"
@@ -429,6 +442,10 @@ tabs.showSources = true
 precondition(tabs.visibleTab == .settings)
 tabs.open(link)
 precondition(tabs.visibleTab == .sources && tabs.status.requests == ["https://example.org/catalog.json"])
+LCUtils.scheme = "livecontainer2"
+precondition(tabs.visibleTab == .settings)
+tabs.open(link)
+precondition(tabs.status.requests.count == 1)
 '''
 
 

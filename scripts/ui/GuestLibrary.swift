@@ -3,7 +3,7 @@ private extension LCAppListView {
     var displayLanguage: V3AppLanguage { .resolve(selectedDisplayLocale.identifier) }
 
     var library: some View {
-        let scope = searchContext.scope
+        let scope: LCAppScope = V3ContainerPlacement.isSecondary ? .guests : searchContext.scope
         let query = searchContext.debouncedQuery
         let sideloaded = sideStoreStatus.installedApps.filter {
             LCAppScope.matches(query, name: $0.name, bundleID: $0.bundleID)
@@ -12,7 +12,7 @@ private extension LCAppListView {
         let noGuests = scope == .sideloaded || guestCount == 0
         let noSideloaded = scope == .guests || (sideloaded.isEmpty && !sideStoreStatus.isStale && !sideStoreStatus.loading)
         return VStack(spacing: 14) {
-            categoryPicker.padding(.horizontal)
+            if !V3ContainerPlacement.isSecondary { categoryPicker.padding(.horizontal) }
             if scope != .guests {
                 V3InstalledAppsSection(apps: sideloaded, searching: !query.isEmpty)
             }
