@@ -42,6 +42,17 @@ enum LCSelectedRefresh {
     }
 }
 
+extension V3RefreshAllTargetRow {
+    // Local display names stay out of the ledger and copied diagnostics.
+    func displayName(in apps: [V3SideStoreApp]) -> String {
+        if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return name }
+        guard !bundleID.isEmpty else { return "" }
+        let matches = apps.filter { $0.bundleID == bundleID }
+        guard matches.count == 1 else { return "" }
+        return matches[0].name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 // A single presenter survives filtering, detail navigation and tab changes.
 // Only the scheduler and the existing operation sheet dispatch refresh work.
 @MainActor
@@ -64,6 +75,25 @@ final class LCManualRefresh: ObservableObject {
     private var phase: String { attempt.phase.rawValue }
     var isTerminal: Bool { attempt.isTerminal }
     var isBusy: Bool { attempt.phase != .idle && !isTerminal }
+    // .completed requires verified evidence for this request. Keep partial
+    // results visible even when all attempted apps were renewed.
+    var showsVerifiedSuccess: Bool {
+        attempt.phase == .completed && skipped == 0 && attempt.counts?.isFullyVerified != false
+    }
+
+    // The sheet keeps its own result after the button returns to idle.
+    struct VerifiedDetails: Identifiable {
+        let id: String
+        let targets: [V3RefreshAllTargetRow]
+        let diagnostics: String
+    }
+
+    func verifiedDetails() -> VerifiedDetails? {
+        guard showsVerifiedSuccess else { return nil }
+        return VerifiedDetails(id: requestID, targets: attempt.targets,
+            diagnostics: V3DiagnosticCopy.details(visibleMessage: message, technical: diagnostics))
+    }
+
     var canRetry: Bool {
         guard attempt.phase == .failed else { return false }
         // A missing start record is different from a started run without a verified result.
@@ -100,6 +130,17 @@ final class LCManualRefresh: ObservableObject {
         // LC_BEGIN_REQUEST
     }
 
+    private func dismissVerifiedSuccessLater() {
+        guard showsVerifiedSuccess else { return }
+        let request = requestID, run = runID
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, let self, self.requestID == request, self.runID == run,
+                  self.showsVerifiedSuccess else { return }
+            self.acknowledge()
+        }
+    }
+
     // LC_CORRELATED_MONITOR
 }
 
@@ -112,6 +153,7 @@ struct V3RefreshAllButton: View {
     @State private var uncertaintyTicket: V3RefreshUncertaintyTicket?
     @State private var showUncertaintyAcknowledgment = false
     @State private var uncertaintyNotice = ""
+    @State private var verifiedDetails: LCManualRefresh.VerifiedDetails?
     @State private var showDiagnosticsPreview = false
     @State private var showRefreshReconciliation = false
     @State private var waitingForVPN = false
@@ -183,6 +225,28 @@ struct V3RefreshAllButton: View {
         }
         .buttonStyle(.borderless)
         // LC_UNCERTAINTY_DIALOG
+        .sheet(item: $verifiedDetails) { details in
+            NavigationView {
+                List {
+                    ForEach(details.targets) { row in targetRow(row) }
+                    LCDiagnosticDisclosure(details: details.diagnostics)
+                }
+                .navigationTitle("Refresh Diagnostics")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        if #available(iOS 16.0, *) {
+                            ShareLink(item: details.diagnostics) { Text("Export") }
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { verifiedDetails = nil }
+                    }
+                }
+            }
+            .navigationViewStyle(.stack)
+            .modifier(V3PageDirection())
+        }
         .sheet(isPresented: $showDiagnosticsPreview) {
             V3DiagnosticPreviewSheet(title: "Refresh Diagnostics",
                 text: V3DiagnosticCopy.details(visibleMessage: refresh.message, technical: refresh.diagnostics))
@@ -194,6 +258,9 @@ struct V3RefreshAllButton: View {
             guard refresh.attempt.requestID != previous, refresh.isBusy else { return false }
             resumedWithVPN = true
             return true
+        }
+        .onChange(of: refresh.attempt.phase) { phase in
+            if phase == .idle { resumedWithVPN = false }
         }
         .onChange(of: activity.health) { _ in
             status.reload(manual: false)
@@ -289,7 +356,29 @@ struct V3RefreshAllButton: View {
         if !uncertaintyNotice.isEmpty {
             Text(verbatim: LCProblemCardText.summary(uncertaintyNotice, language: language)).font(.footnote).foregroundColor(.orange)
         }
-        if refresh.isTerminal {
+        if refresh.showsVerifiedSuccess {
+            Button {
+                verifiedDetails = refresh.verifiedDetails()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                    Text(verbatim: language.ui("Refresh verified"))
+                        .font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let counts = refresh.attempt.counts {
+                        Text(verbatim: "\(counts.verified)/\(counts.expected)")
+                            .font(.subheadline.monospacedDigit()).foregroundColor(.secondary).fixedSize()
+                    }
+                    Image(systemName: "info.circle")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(verbatim: refresh.attempt.counts.map {
+                V3RefreshResultText.spokenCounts($0, language: language)
+            } ?? language.ui("Refresh verified")))
+            .accessibilityHint(Text("Preview Diagnostics"))
+        } else if refresh.isTerminal {
             LCProblemCard(title: refresh.skipped > 0 ? language.skippedRefresh(refresh.skipped) :
                     LCProblemCardText.summary(refresh.message, language: language),
                 guidance: refresh.connectionProblem == nil ? refresh.terminalFailure.map {

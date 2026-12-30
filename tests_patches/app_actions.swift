@@ -149,6 +149,7 @@ struct AppActions {
         store.set([run: record], forKey: "liveContainerAutoRefreshRunLedger")
         for _ in 0..<40 where !refresh.isTerminal { try? await Task.sleep(nanoseconds: 50_000_000) }
         precondition(refresh.attempt.phase == .failed && !refresh.canRetry, "An unverified completion is not a success or a safe retry")
+        precondition(!refresh.showsVerifiedSuccess)
         refresh.acknowledge()
 
         status.connected = true
@@ -168,8 +169,78 @@ struct AppActions {
         store.set([run: record, verifiedID: verified], forKey: "liveContainerAutoRefreshRunLedger")
         for _ in 0..<40 where !refresh.isTerminal { try? await Task.sleep(nanoseconds: 50_000_000) }
         precondition(refresh.attempt.phase == .completed && refresh.skipped == 1, "Do not report a full success when a running app was skipped")
+        precondition(!refresh.showsVerifiedSuccess)
         tapBoth()
         precondition(requests.count == 2 && status.selected == ["Music"])
+
+        // A verified host refresh can have an empty name in the sanitized ledger.
+        // Observe the actual scheduler records, including a retry after a failure.
+        func complete(_ owner: LCManualRefresh, renewal: String = "extended", skipped: Int = 0,
+                      name: String = "") async {
+            owner.start(status: status, origin: "home")
+            precondition(owner.isBusy && !owner.showsVerifiedSuccess)
+            let runID = UUID().uuidString
+            var facts = summary
+            facts["run_id"] = runID
+            facts["skipped_count"] = skipped
+            facts["skipped_ids"] = [String]() // Bounded IDs can be absent even when a skip is reported.
+            facts["requested_count"] = 1 + skipped
+            facts["target_presentation"] = [["target": 1, "bundleID": host.bundleID,
+                "operation": "completed", "name": name, "expiration": "2027-01-06T15:58:22Z",
+                "previousExpiration": "2027-01-06T14:45:28Z"] as [String: Any]]
+            facts["target_diagnostics"] = [["target": 1, "renewal": renewal, "certificate": "valid",
+                "acknowledged": "yes", "dispatched": "yes"] as [String: Any]]
+            var done = verified
+            done["request_id"] = owner.attempt.requestID
+            done["run_id"] = runID
+            done["manifest_run_id"] = runID
+            done["manifest_summary"] = facts
+            store.set([runID: done], forKey: "liveContainerAutoRefreshRunLedger")
+            for _ in 0..<40 where !owner.isTerminal { try? await Task.sleep(nanoseconds: 50_000_000) }
+            precondition(owner.attempt.phase == .completed && owner.attempt.runID == runID)
+        }
+        let partial = LCManualRefresh()
+        await complete(partial, skipped: 1, name: "Original name")
+        precondition(partial.attempt.counts?.isFullyVerified == true && partial.skipped == 1 && !partial.showsVerifiedSuccess,
+                     "Skipped apps may be absent from the bounded target rows")
+        precondition(partial.verifiedDetails() == nil && partial.attempt.targets[0].displayName(in: apps) == "Original name")
+        let inconsistent = LCManualRefresh()
+        await complete(inconsistent, renewal: "unchanged")
+        precondition(!inconsistent.showsVerifiedSuccess && inconsistent.verifiedDetails() == nil)
+
+        // An old timer cannot dismiss a later verified request in the same presenter.
+        let replaced = LCManualRefresh()
+        await complete(replaced)
+        let oldRequest = replaced.attempt.requestID
+        replaced.acknowledge()
+        let success = LCManualRefresh()
+        let started = Date()
+        await complete(success)
+        precondition(success.showsVerifiedSuccess && success.attempt.counts?.isFullyVerified == true)
+        let snapshot = success.verifiedDetails()!
+        precondition(snapshot.id == success.attempt.requestID && snapshot.targets == success.attempt.targets)
+        let result = success.attempt.targets[0], diagnostics = success.diagnostics
+        precondition(result.name.isEmpty && result.displayName(in: apps) == host.name)
+        precondition(result.displayName(in: [other]).isEmpty && result.displayName(in: [host, host]).isEmpty)
+        precondition(diagnostics.contains("counts=1 of 1 verified") && diagnostics.contains("name= outcome=verified"))
+        precondition(result.expiration == "2027-01-06T15:58:22Z" && result.previousExpiration == "2027-01-06T14:45:28Z")
+
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        await complete(replaced)
+        precondition(replaced.attempt.requestID != oldRequest)
+        let posted = requests.count
+        for _ in 0..<120 where success.isTerminal { try? await Task.sleep(nanoseconds: 50_000_000) }
+        precondition(success.attempt.phase == .idle && success.diagnostics.isEmpty && !success.showsVerifiedSuccess)
+        precondition(Date().timeIntervalSince(started) >= 2.5, "The verified result must be readable before it closes")
+        precondition(success.verifiedDetails() == nil && snapshot.targets == [result])
+        precondition(snapshot.diagnostics.hasSuffix(diagnostics) && snapshot.diagnostics.contains("builder_commit="))
+        precondition(partial.isTerminal && inconsistent.isTerminal && refresh.isTerminal)
+        precondition(replaced.showsVerifiedSuccess, "An earlier timer cleared the new result")
+        replaced.acknowledge()
+        precondition(requests.count == posted, "Dismissing a result must not start another request")
+        success.start(status: status, origin: "home")
+        precondition(requests.count == posted + 1 && success.isBusy, "The next manual refresh must be available")
+        success.acknowledge()
 
         var reply: [String: Any] = ["state": "completed"]
         precondition(LCSelectedRefresh.outcome(reply, settled: true, uncertain: false) == .unconfirmed)

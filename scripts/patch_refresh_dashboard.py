@@ -176,8 +176,16 @@ def patch_refresh_controls(shell: str) -> str:
     monitor = replace(monitor, "    private func acknowledge()", "    func acknowledge()")
     monitor = replace(monitor, "        copied = false", "        skipped = 0")
     monitor = replace(monitor, "        wentOnWithVPN = false\n", "")
+    # A bounded or empty list of display IDs must not hide a reported skip.
+    monitor = replace(monitor, '''            let skippedCount = (manifest["skipped_ids"] as? [String])?.count ??
+                V3RefreshAllTerminalEvidencePolicy.count("skipped_count", in: manifest) ?? 0''',
+                      '''            let summary = record["manifest_summary"] as? [String: Any] ?? manifest
+            let skippedCount = max((manifest["skipped_ids"] as? [String])?.count ?? 0,
+                V3RefreshAllTerminalEvidencePolicy.count("skipped_count", in: summary) ?? 0)''')
     monitor = replace(monitor, "            message = attempt.terminalMessage\n",
                       "            message = attempt.terminalMessage\n            skipped = skippedCount\n")
+    monitor = replace(monitor, "            diagnostics = completedDiagnostics",
+                      "            diagnostics = completedDiagnostics\n            dismissVerifiedSuccessLater()")
     monitor = replace(monitor, "    private func inspectSchedulerState()", "    func inspectSchedulerState()")
     dialog = region(original, '        .confirmationDialog("Acknowledge this uncertain attempt?',
                     "        .sheet(isPresented: $showDiagnosticsPreview)")
@@ -191,6 +199,14 @@ def patch_refresh_controls(shell: str) -> str:
     recovery = replace(recovery, "        default: break", '''        case "sources": status.sourcesPresented = true
         default: break''')
     rows = region(original, "    @ViewBuilder\n    private func targetRow(", "    private func checkAgain()")
+    # Apply the same fallback to the visible row and its VoiceOver label.
+    rows = replace(rows, "        let expiration = expirationPresentation(row)",
+                   "        let expiration = expirationPresentation(row)\n"
+                   "        let displayName = row.displayName(in: status.isStale ? [] : status.installedApps)")
+    rows = replace(rows, r'Text(row.name.isEmpty ? row.bundleID : "\(row.name) · \(row.bundleID)")',
+                   r'Text(verbatim: displayName.isEmpty ? row.bundleID : "\(displayName) · \(row.bundleID)")')
+    rows = replace(rows, "row.name.isEmpty ? row.bundleID : row.name",
+                   "displayName.isEmpty ? row.bundleID : displayName")
     actions = region(original, "    private func checkAgain()", "    private func start()")
     actions = actions.replace("private func ", "func ")
     controls = REFRESH_CONTROLS.read_text(encoding="utf-8")
@@ -712,7 +728,8 @@ def patch_repository(target_dir: Path) -> bool:
     sources = {path: (target_dir / path).read_text(encoding="utf-8")
                for path in (SHELL, REFRESH, SETTINGS, APP_LIST, MULTITASK)}
     if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
-        if all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V3" in sources[SETTINGS]:
+        if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V3" in sources[SETTINGS]
+                and "if refresh.showsVerifiedSuccess {" in sources[SHELL]):
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")
 

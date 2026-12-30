@@ -148,6 +148,39 @@ class RefreshDashboardTests(unittest.TestCase):
             subprocess.run(["swiftc", "-frontend", "-parse", *(str(self.root / p) for p in (*VIEWS, dashboard.SHARED))],
                            check=True, timeout=60)
 
+    def test_verified_feedback_is_separate_from_warnings_and_preserves_details(self):
+        dashboard.patch_repository(self.root)
+        shell = self.views()[0]
+        button = declaration(shell, "struct V3RefreshAllButton:")
+        feedback = declaration(button, "private var feedback:")
+        verified = declaration(feedback, "if refresh.showsVerifiedSuccess {")
+        self.assertIn('Image(systemName: "checkmark.circle.fill").foregroundColor(.green)', verified)
+        self.assertIn('language.ui("Refresh verified")', verified)
+        self.assertIn("V3RefreshResultText.spokenCounts", verified)
+        self.assertIn("verifiedDetails = refresh.verifiedDetails()", verified)
+        self.assertNotIn("LCProblemCard", verified)
+        self.assertIn(verified + " else if refresh.isTerminal {", feedback)
+        warning = declaration(feedback, "else if refresh.isTerminal {")
+        self.assertIn("LCProblemCard(", warning)
+        self.assertIn("refresh.acknowledge()", warning)
+        self.assertIn("recoveryActions", warning)
+        sheet = declaration(button, ".sheet(item: $verifiedDetails)")
+        self.assertIn("ForEach(details.targets)", sheet)
+        self.assertIn("LCDiagnosticDisclosure(details: details.diagnostics)", sheet)
+        self.assertNotIn("refresh.diagnostics", sheet)
+        row = declaration(button, "private func targetRow(")
+        self.assertIn("row.displayName(in: status.isStale ? [] : status.installedApps)", row)
+        self.assertIn("Text(verbatim: displayName.isEmpty ? row.bundleID", row)
+        self.assertIn("displayName.isEmpty ? row.bundleID : displayName", row)
+        self.assertIn(r"name=\(row.name) outcome=\(row.outcome)", declaration(shell, "private func renderAttempt("))
+
+        # The previous v6.0.2 patch had all the same dashboard markers but no success branch.
+        (self.root / dashboard.SHELL).write_text(shell.replace(verified + " else ", ""), encoding="utf-8")
+        before = self.views()
+        with self.assertRaisesRegex(ValueError, "Partial or outdated"):
+            dashboard.patch_repository(self.root)
+        self.assertEqual(self.views(), before)
+
     def test_consistent_expiry_and_schedule_across_views(self):
         dashboard.patch_repository(self.root)
         shell, _, _, _ = self.views()
@@ -521,6 +554,8 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         precondition(LCAppValidity.remaining(51 * 3600).title(.simplifiedChinese) == "2 天 3 小时")
         precondition(V3AppLanguage.simplifiedChinese.ui("Home") == "首页")
         precondition(V3AppLanguage.simplifiedChinese.ui("Profile renewal verified") == "续签已验证")
+        precondition(V3AppLanguage.simplifiedChinese.ui("Refresh verified") == "续签已验证")
+        precondition(V3AppLanguage.traditionalChinese.ui("Refresh verified") == "續簽已驗證")
         precondition(V3AppLanguage.traditionalChinese.ui("Clear Selection") == "取消選擇")
         let skipped = "Profile renewal was verified for the attempted targets; 2 running app(s) were skipped. Future launch and certificate trust are not guaranteed."
         let record = ["result": "profileOnlyRenewed", "detail": V3RefreshRenewalOutcome.profileOnlyRenewed.message + "\n" + skipped,
