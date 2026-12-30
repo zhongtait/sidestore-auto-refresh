@@ -10,7 +10,7 @@ from scripts.update_error_codes import GUIDE, LOOKUP, entries, updated_html
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = ROOT.parent / "LiveContainer"
-PIN = "5d2498d4dfffa14c031ca1481ab9f3417bfccc3f"
+PIN = "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34"
 
 
 class ErrorCodeGuideTests(unittest.TestCase):
@@ -80,8 +80,10 @@ class ErrorCodeGuideTests(unittest.TestCase):
             r'case \.?"?(\w+)"?: return "([A-Z]+\d*)"', tokens)}
         for names, token in re.findall(r'case ("\w+"(?:, "\w+")*): kindToken = "(A\d+)"', support):
             expected[token] = names.replace('"', '').replace(', ', ' / ')
-        self.assertEqual(expected, {code: row[3] for code, row in rows.items()
-                                    if len(row) == 4 and not code.startswith("SS-")})
+        actual = {code: row[3] for code, row in rows.items()
+                  if len(row) == 4 and not code.startswith("SS-")}
+        self.assertEqual(expected.items() - actual.items(), set(), "Undocumented source mappings")
+        self.assertEqual(actual.items() - expected.items(), set(), "Stale documented mappings")
         self.assertEqual(set(re.findall(r'parts.append\("([A-Z]\d\d)"\)', tokens)),
                          {code for code in rows if re.fullmatch(r"[VP]\d\d", code)})
         for field, group in (("provider_code", "开发者服务返回值"), ("refresh_failure_kind", "刷新失败分类")):

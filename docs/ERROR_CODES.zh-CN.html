@@ -40,7 +40,7 @@ footer{margin-top:24px;border-top:1px solid var(--line);padding-top:10px}
 </head>
 <body>
 <main>
-<header>LiveContainer + SideStore <small>v6.0.1 · 离线使用</small></header>
+<header>LiveContainer + SideStore <small>v6.0.2 · 离线使用</small></header>
 <h1><label for="q">错误码查询</label></h1>
 <div class="search">
 <input id="q" type="search" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="4096" placeholder="粘贴 SS- 编号或输入关键词">
@@ -95,6 +95,8 @@ footer{margin-top:24px;border-top:1px solid var(--line);padding-top:10px}
 ["D001 至 D107", "SS-CMD-D021", "无法确认当前操作的结果", "重新加载状态并检查设备"],
 ["D001 至 D107", "SS-CMD-D022", "无法解除上次操作的恢复限制", "继续等待，再核对设备"],
 ["D001 至 D107", "SS-CMD-D023", "上次操作结果仍未知", "核对设备后按恢复提示处理"],
+["D001 至 D107", "SS-CMD-D024", "已按设备核对结果结束操作，仍无法确认原操作的结果", "核对设备上的应用及有效期，避免重复安装"],
+["D001 至 D107", "SS-MULTI-D001", "当前为分身，不能在此管理侧载应用", "打开最先安装的 LiveContainer 进行安装、刷新或管理"],
 ["D001 至 D107", "SS-AUTH-D024", "需要先登录", "在「账户与签名」登录后再操作"],
 ["D001 至 D107", "SS-SOURCE-D025", "安装前需要添加应用源", "在「源」中核对并添加该来源"],
 ["D001 至 D107", "SS-CMD-D026", "无法确认操作是否停止", "检查操作状态再继续"],
@@ -360,6 +362,7 @@ footer{margin-top:24px;border-top:1px solid var(--line);padding-top:10px}
 ["F 原因", "F77", "找不到支持此数据库的升级路径", "databaseMigrationPathUnavailable"],
 ["F 原因", "F78", "数据库迁移失败，需检查已有数据", "databaseMigrationFailed"],
 ["F 原因", "F79", "启动过程中无法保存数据库更改", "databaseSaveFailed"],
+["F 原因", "F80", "认证所需的 Anisette 数据不可用", "anisetteDataUnavailable"],
 ["T 底层错误", "T01", "SideSign 收到服务器报错，查看 server_code", "sideSignServerReportedError"],
 ["T 底层错误", "T02", "SideSign 收到异常响应", "sideSignBadResponse"],
 ["T 底层错误", "T03", "SideSign 判定响应数据无效", "sideSignInvalidResponse"],
@@ -406,6 +409,15 @@ footer{margin-top:24px;border-top:1px solid var(--line);padding-top:10px}
 ["T 底层错误", "T44", "无法验证保存在受保护存储中的远程服务身份", "remoteIdentityStorageUnverified"],
 ["T 底层错误", "T45", "请求期间账户或远程服务身份发生变化", "remoteIdentityStateChanged"],
 ["T 底层错误", "T46", "需要手动登录一次以确认远程服务身份", "remoteIdentityManualSignInRequired"],
+["T 底层错误", "T47", "需要确认后才能使用远程 Anisette 身份", "anisetteRemoteConsentRequired"],
+["T 底层错误", "T48", "所选远程 Anisette 提供方无效", "anisetteRemoteInvalidProvider"],
+["T 底层错误", "T49", "远程 Anisette 客户端资料不匹配", "anisetteRemoteProfileMismatch"],
+["T 底层错误", "T50", "远程 Anisette 状态无效", "anisetteRemoteInvalidState"],
+["T 底层错误", "T51", "操作期间远程 Anisette 状态已变化", "anisetteRemoteStateChanged"],
+["T 底层错误", "T52", "远程 Anisette 返回的响应无效", "anisetteRemoteInvalidResponse"],
+["T 底层错误", "T53", "无法重新同步远程 Anisette 身份", "anisetteRemoteResyncUnavailable"],
+["T 底层错误", "T54", "远程 Anisette 请求返回 HTTP 错误", "anisetteRemoteHTTPStatus"],
+["T 底层错误", "T55", "需要重新配置远程 Anisette 身份", "anisetteRemoteReprovisionRequired"],
 ["L 启动", "L01", "无法访问主应用包", "hostBundleUnavailable"],
 ["L 启动", "L02", "缺少扩展目录", "missingPluginDirectory"],
 ["L 启动", "L03", "找不到 LiveProcess 扩展包", "liveProcessBundleMissing"],
@@ -448,6 +460,9 @@ footer{margin-top:24px;border-top:1px solid var(--line);padding-top:10px}
 ["A 登录", "A14", "无法验证已保存的远程服务身份，先查看存储诊断", "remoteIdentityStorageUnverified"],
 ["A 登录", "A15", "请求期间账号或远程服务身份发生变化，先核对当前账户", "remoteIdentityStateChanged"],
 ["A 登录", "A16", "需要手动登录一次以确认远程服务身份", "remoteIdentityManualSignInRequired"],
+["A 登录", "A17", "登录在验证密码之前就被拒绝", "signInRefusedBeforePassword"],
+["A 登录", "A18", "服务器拒绝了此次登录使用的 Anisette 身份", "anisetteIdentityRefused"],
+["A 登录", "A19", "此次登录使用的 Anisette 身份未被接受", "anisetteIdentityNotAccepted"],
 ["服务器和系统编号", "server_code=-29004", "在 S03、T01 的 Apple 登录流程中，服务器拒绝了认证请求。使用自选远程服务时，参照远程登录排查。"],
 ["服务器和系统编号", "server_code=1100", "在 S06、T01 获取团队列表时，表示开发者会话被拒，见 P01。其他操作不要套用这个结论。"],
 ["服务器和系统编号", "server_code=unknown", "未获得明确的服务器数字编号。"],

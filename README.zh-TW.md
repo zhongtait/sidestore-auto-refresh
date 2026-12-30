@@ -18,7 +18,7 @@
 
 **[下載本儲存庫最新修補版](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
 
-在發行頁面的 **Assets** 下下載 `LiveContainer-SideStore-v6.0.1.ipa`。安裝前，請核對該頁面或對應的 GitHub Actions 建置摘要中的 SHA-256。每個新版本都有獨立標籤，指向建置時使用的原始碼提交。
+在發行頁面的 **Assets** 下下載 `LiveContainer-SideStore-v6.0.2.ipa`。安裝前，請核對該頁面或對應的 GitHub Actions 建置摘要中的 SHA-256。每個新版本都有獨立標籤，指向建置時使用的原始碼提交。
 
 GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解已知限制和實機測試範圍。
 

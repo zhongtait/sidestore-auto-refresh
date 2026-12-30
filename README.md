@@ -18,7 +18,7 @@ This is not an official [LiveContainer](https://github.com/LiveContainer/LiveCon
 
 **[Latest patched release](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
 
-Under **Assets**, download `LiveContainer-SideStore-v6.0.1.ipa`. Before installing, compare its SHA-256 with the value on that release page or in the corresponding GitHub Actions build summary. Each new release has a tag for its source commit.
+Under **Assets**, download `LiveContainer-SideStore-v6.0.2.ipa`. Before installing, compare its SHA-256 with the value on that release page or in the corresponding GitHub Actions build summary. Each new release has a tag for its source commit.
 
 GitHub’s source archives contain code only. Check the release notes for known limitations and the extent of device testing.
 

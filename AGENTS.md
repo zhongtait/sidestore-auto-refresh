@@ -99,10 +99,10 @@ Report them separately, never collapsed into one: `ENGINEERING_READY`,
 ## Fork IPA and patch workflow
 
 ## How the IPA is built (`.github/workflows/package-ipa.yml`)
-- `scripts/patch_*.py` are applied to `NRG-Wardog/LiveContainer@5d2498d4dfffa14c031ca1481ab9f3417bfccc3f`
-  (the LiveContainer commit the official v6.0.1 IPA was built from).
+- `scripts/patch_*.py` are applied to `NRG-Wardog/LiveContainer@3a56f3bef31f9bd5db2a30e6a5be289fa328cb34`
+  (the LiveContainer commit the official v6.0.2 IPA was built from).
 - Only `TweakLoader.dylib`, `LiveContainerSwiftUI` and `SideStoreSupport` are rebuilt and swapped into the
-  official v6.0.1 IPA. The embedded SideStore service (`SideStoreApp.framework/SideStore`), the host
+  official v6.0.2 IPA. The embedded SideStore service (`SideStoreApp.framework/SideStore`), the host
   bundle's string catalog and `scripts/templates/` are NOT used by this build.
   - Service-side behaviour can only be changed from `SideStoreSupport` code that runs inside the service
     process (e.g. `installSideStoreHooks` in `SideStoreSupport/SideStoreHooks.m`).
@@ -120,8 +120,8 @@ Report them separately, never collapsed into one: `ENGINEERING_READY`,
 
 - `patch_anisette_client_config.py` uses the same startup hook for explicit client
   metadata overrides and a separate device-local `adiPb` reset. The exact retained
-  service is `NRG-Wardog/SideStore@dc3f5d7ffc8a21e8ee0fbc1137572e782f0bd223`
-  (official builder `02eef205`'s `ci/issues-native/candidate-graph.json`).
+  service is `NRG-Wardog/SideStore@0493ed8acaa99e52739037f3d1a9009894c13635`
+  (official v6.0.2 release-provenance.json, source_graph).
   Its `AnisetteConfigManager` reads `customAnisetteClientInfo` and
   `customAnisetteUserAgent` from its own standard defaults before file/default
   values. Do not write host defaults or modify `scripts/templates/` for this path.
@@ -129,18 +129,19 @@ Report them separately, never collapsed into one: `ENGINEERING_READY`,
   preferences and synchronizable items; an unresolved identity journal blocks it.
 
 ## Refresh scheduler (`LiveContainerSwiftUI/App/AppDelegate.swift`, `scripts/patch_launch_refresh_policy.py`)
-- `recoverAfterLaunchOrResume()` runs in `didFinishLaunching` (background launches included) and on every
-  scene activation. A refresh it starts during a background launch takes the run away from the BG task
-  (`RUN_COALESCED`, the task completes at once and iOS suspends the app mid-refresh). Keep its
-  `applicationState != .background` guard and the one-attempt-per-schedule-period hold.
+- In v6.0.2, recoverAfterLaunchOrResume() only settles prior work, including on background launches.
+  Start foreground catch-up only through screenBecameActive() while the application is active.
+  Keep the one-attempt hold per calendar period. A delivered background task owns its refresh.
+- Retain v6.0.2's explicit device check for a lost lease. An idle snapshot alone cannot establish
+  success or clear the uncertainty marker. Check the captured run before retiring a service.
 - `Bundle.main/embedded.mobileprovision` is the install-time profile. A refresh renews the profile in the
   device's profile store, so never treat the bundled one as the current expiry once a verified refresh exists.
 - Automatic runs (background task, launch/resume) need Wi-Fi and an already connected tunnel.
   Only manual runs may open LocalDevVPN. `patch_router_loopback.py` suppresses activation when
   it detects the on-LAN router pair. The service reads its own temporary `TunnelOverridePeerIp`
   at refresh time. Keep addresses out of the ledger and retain the original readiness checks.
-- `tests_patches/test_launch_refresh_policy.py` runs the shipped `recoverAfterLaunchOrResume()` and
-  `schedule()` fragments in a stand-in scheduler; add a scenario there for every scheduling change.
+- tests_patches/test_launch_refresh_policy.py compiles the patched scheduler with OS doubles.
+  Add scenarios in tests_patches/scheduler_v602.swift for each scheduling change.
 
 ## Integrity manifest
 `package-ipa.yml` and `tests/test_repository.py` are listed in `ci/contracts/integrity/manifest.json`.
@@ -155,7 +156,7 @@ After editing either file, update its sha256 there and then `MANIFEST_SHA256` in
   `python3 -B -m unittest discover -s tests/ci/integrity -p 'test_*.py'`
 - Anchor check against the pinned source (temporary worktree, workflow order):
   ```
-  git -C ../LiveContainer worktree add --detach /tmp/lc-pinned 5d2498d4dfffa14c031ca1481ab9f3417bfccc3f
+  git -C ../LiveContainer worktree add --detach /tmp/lc-pinned 3a56f3bef31f9bd5db2a30e6a5be289fa328cb34
   for s in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock \
            patch_anisette_autosync patch_cert_export_guidance patch_signing_state_reset \
            patch_refresh_dashboard patch_anisette_client_config patch_router_loopback; do

@@ -2,7 +2,7 @@
 
 [返回操作指南](USER_GUIDE.zh-CN.md) · [离线查询页](ERROR_CODES.zh-CN.html) · [常见处理步骤](USER_GUIDE.zh-CN.md#常见错误速查)
 
-**先看完整编号。** 本表覆盖合并版 v6.0.1 所用的 125 个固定编号和 251 个组合字段。可在本页搜索编号或关键字。要直接翻译整串组合码，请将离线查询页保存到本机，用浏览器打开，粘贴编号即可。GitHub 预览只显示 HTML 源码。
+**先看完整编号。** 本表覆盖合并版 v6.0.2 所用的 127 个固定编号和 264 个组合字段。可在本页搜索编号或关键字。要直接翻译整串组合码，请将离线查询页保存到本机，用浏览器打开，粘贴编号即可。GitHub 预览只显示 HTML 源码。
 
 | 看到的格式 | 去哪里查 |
 | --- | --- |
@@ -63,6 +63,8 @@
 | `SS-CMD-D021` | 无法确认当前操作的结果 | 重新加载状态并检查设备 |
 | `SS-CMD-D022` | 无法解除上次操作的恢复限制 | 继续等待，再核对设备 |
 | `SS-CMD-D023` | 上次操作结果仍未知 | 核对设备后按恢复提示处理 |
+| `SS-CMD-D024` | 已按设备核对结果结束操作，仍无法确认原操作的结果 | 核对设备上的应用及有效期，避免重复安装 |
+| `SS-MULTI-D001` | 当前为分身，不能在此管理侧载应用 | 打开最先安装的 LiveContainer 进行安装、刷新或管理 |
 | `SS-AUTH-D024` | 需要先登录 | 在「账户与签名」登录后再操作 |
 | `SS-SOURCE-D025` | 安装前需要添加应用源 | 在「源」中核对并添加该来源 |
 | `SS-CMD-D026` | 无法确认操作是否停止 | 检查操作状态再继续 |
@@ -363,6 +365,7 @@ F 是已经识别出的具体原因。F59 至 F79 涉及恢复记录或存储，
 | `F77` | 找不到支持此数据库的升级路径 | `databaseMigrationPathUnavailable` |
 | `F78` | 数据库迁移失败，需检查已有数据 | `databaseMigrationFailed` |
 | `F79` | 启动过程中无法保存数据库更改 | `databaseSaveFailed` |
+| `F80` | 认证所需的 Anisette 数据不可用 | `anisetteDataUnavailable` |
 
 ## T 底层错误
 
@@ -416,6 +419,15 @@ T 对应技术详情中的 typed_error。T01 没有指明具体是哪一个服�
 | `T44` | 无法验证保存在受保护存储中的远程服务身份 | `remoteIdentityStorageUnverified` |
 | `T45` | 请求期间账户或远程服务身份发生变化 | `remoteIdentityStateChanged` |
 | `T46` | 需要手动登录一次以确认远程服务身份 | `remoteIdentityManualSignInRequired` |
+| `T47` | 需要确认后才能使用远程 Anisette 身份 | `anisetteRemoteConsentRequired` |
+| `T48` | 所选远程 Anisette 提供方无效 | `anisetteRemoteInvalidProvider` |
+| `T49` | 远程 Anisette 客户端资料不匹配 | `anisetteRemoteProfileMismatch` |
+| `T50` | 远程 Anisette 状态无效 | `anisetteRemoteInvalidState` |
+| `T51` | 操作期间远程 Anisette 状态已变化 | `anisetteRemoteStateChanged` |
+| `T52` | 远程 Anisette 返回的响应无效 | `anisetteRemoteInvalidResponse` |
+| `T53` | 无法重新同步远程 Anisette 身份 | `anisetteRemoteResyncUnavailable` |
+| `T54` | 远程 Anisette 请求返回 HTTP 错误 | `anisetteRemoteHTTPStatus` |
+| `T55` | 需要重新配置远程 Anisette 身份 | `anisetteRemoteReprovisionRequired` |
 
 ## L 启动
 
@@ -486,6 +498,9 @@ L 定位主应用、扩展和内嵌服务之间的启动问题。若反复出现
 | `A14` | 无法验证已保存的远程服务身份，先查看存储诊断 | `remoteIdentityStorageUnverified` |
 | `A15` | 请求期间账号或远程服务身份发生变化，先核对当前账户 | `remoteIdentityStateChanged` |
 | `A16` | 需要手动登录一次以确认远程服务身份 | `remoteIdentityManualSignInRequired` |
+| `A17` | 登录在验证密码之前就被拒绝 | `signInRefusedBeforePassword` |
+| `A18` | 服务器拒绝了此次登录使用的 Anisette 身份 | `anisetteIdentityRefused` |
+| `A19` | 此次登录使用的 Anisette 身份未被接受 | `anisetteIdentityNotAccepted` |
 
 ## 诊断附表
 
@@ -869,6 +884,6 @@ L 定位主应用、扩展和内嵌服务之间的启动问题。若反复出现
 
 ## 核对范围
 
-依据本仓库打包所用 LiveContainer 版本 `5d2498d4dfffa14c031ca1481ab9f3417bfccc3f` 的 SideStoreSupport、LiveContainerSwiftUI、MultitaskSupport、TweakLoader 和本仓库界面补丁核对。中文是对错误含义的解释，屏幕原文可能因语言和操作不同而变化。未知字段请保留原码和版本，避免按相近编号推断。
+依据本仓库打包所用 LiveContainer 版本 `3a56f3bef31f9bd5db2a30e6a5be289fa328cb34` 的 SideStoreSupport、LiveContainerSwiftUI、MultitaskSupport、TweakLoader 和本仓库界面补丁核对。中文是对错误含义的解释，屏幕原文可能因语言和操作不同而变化。未知字段请保留原码和版本，避免按相近编号推断。
 
 [返回操作指南](USER_GUIDE.zh-CN.md) · [回到组合码读法](#组合码读法)
