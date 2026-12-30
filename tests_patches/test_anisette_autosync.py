@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = ROOT.parent / "LiveContainer"
-PIN = "5d2498d4dfffa14c031ca1481ab9f3417bfccc3f"
+PIN = "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34"
 SPEC = importlib.util.spec_from_file_location(
     "anisette_autosync_patch", ROOT / "scripts/patch_anisette_autosync.py"
 )
@@ -50,6 +50,7 @@ final class V3SettingsStore: ObservableObject {
 
 struct V3AnisetteView: View {
     @State private var remoteBusy = false
+    @State private var confirmRemoteReset = false
     @State private var serverRequestOwners = V3AsyncRequestOwnerState()
     var body: some View {
         List {

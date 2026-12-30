@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Expose the embedded service's existing Anisette client-header preferences.
 
-The service binary is retained from the official v6.0.1 IPA. Its exact source
-is SideStore dc3f5d7ffc8a21e8ee0fbc1137572e782f0bd223 (official builder
-02eef205's ci/issues-native/candidate-graph.json). Its AnisetteConfigManager
+The service binary is retained from the official v6.0.2 IPA. Its exact source
+is SideStore 0493ed8acaa99e52739037f3d1a9009894c13635 (see the official
+v6.0.2 release-provenance.json source_graph). Its AnisetteConfigManager
 reads customAnisetteClientInfo/customAnisetteUserAgent before file/default
 values. A one-shot startup request writes those existing preferences inside
 the service process; no changes to the embedded service binary are needed.

@@ -135,9 +135,11 @@ SETTINGS_HELPERS_NEW = """    @MainActor
     func setString(_ key: String, _ value: String) {"""
 
 ANISETTE_STATE_OLD = """    @State private var remoteBusy = false
+    @State private var confirmRemoteReset = false
     @State private var serverRequestOwners = V3AsyncRequestOwnerState()"""
 
 ANISETTE_STATE_NEW = """    @State private var remoteBusy = false
+    @State private var confirmRemoteReset = false
     @State private var selectedServerURL: String?
     @State private var didAutoSync = false
     @State private var didInitialLoad = false
@@ -347,14 +349,14 @@ LOGIN_CHOOSER_OLD = r'''                    if diagnosticSequenceEnabled {
                                     guard index > 0 else { return }
                                     diagnosticProviderOrder.swapAt(index, index - 1)
                                 } label: { Image(systemName: "arrow.up") }
-                                    .accessibilityLabel("Move \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw) earlier")
+                                    .accessibilityLabel(Text(verbatim: V3Localization.prose("Move \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw) earlier", language: .resolve(displayLocale.identifier))))
                                     .buttonStyle(.borderless)
                                     .disabled(index == 0 || isSubmitting || isSubmissionBlocked)
                                 Button {
                                     guard index + 1 < diagnosticProviderOrder.count else { return }
                                     diagnosticProviderOrder.swapAt(index, index + 1)
                                 } label: { Image(systemName: "arrow.down") }
-                                    .accessibilityLabel("Move \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw) later")
+                                    .accessibilityLabel(Text(verbatim: V3Localization.prose("Move \(V3DiagnosticProvider(rawValue: raw)?.title ?? raw) later", language: .resolve(displayLocale.identifier))))
                                     .buttonStyle(.borderless)
                                     .disabled(index + 1 == diagnosticProviderOrder.count || isSubmitting || isSubmissionBlocked)
                                 Button {
@@ -387,9 +389,9 @@ LOGIN_CHOOSER_HELPER_NEW = r'''    // One container avoids separate lazy List ro
     private var lcDiagnosticProviderChooser: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: lcProviderCopy(
-                "Submit tries each selected provider at most once, in the order shown. It stops on success or an account error and pauses for verification.",
-                "提交后将按显示顺序尝试，每个提供程序最多一次。成功或遇到账户错误时停止，需要验证时暂停。",
-                "提交後將依顯示順序嘗試，每個提供者最多一次。成功或遇到帳號錯誤時停止，需要驗證時暫停。"))
+                "Submit tries each selected provider at most once, in the order shown. It stops on success or an account error and pauses for verification. If cleanup is delayed, no next provider starts.",
+                "提交后将按显示顺序尝试，每个提供程序最多一次。成功或遇到账户错误时停止，需要验证时暂停。若清理延迟，将不会启动下一个提供程序。",
+                "提交後將依顯示順序嘗試，每個提供者最多一次。成功或遇到帳號錯誤時停止，需要驗證時暫停。若清理延遲，將不會啟動下一個提供者。"))
                 .font(.caption).foregroundColor(.secondary)
             if let notice = ownedODASourceNotice {
                 V3LocalizedText(notice)
