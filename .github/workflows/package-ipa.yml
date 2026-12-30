@@ -21,11 +21,11 @@ concurrency:
 
 jobs:
   build:
-    name: Build and Package LiveContainer-SideStore v6.0.1
+    name: Build and Package LiveContainer-SideStore v6.0.2
     runs-on: macos-26
     timeout-minutes: 90
     env:
-      # The official v6.0.1 binaries that are kept in the package use this toolchain.
+      # The official v6.0.2 binaries that are kept in the package use this toolchain.
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
     steps:
       - name: Show toolchain
@@ -37,11 +37,11 @@ jobs:
           path: sidestore-auto-refresh
           persist-credentials: false
 
-      - name: Checkout LiveContainer (NRG-Wardog v6.0.1 lineage)
+      - name: Checkout LiveContainer (NRG-Wardog v6.0.2 lineage)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: NRG-Wardog/LiveContainer
-          ref: 5d2498d4dfffa14c031ca1481ab9f3417bfccc3f
+          ref: 3a56f3bef31f9bd5db2a30e6a5be289fa328cb34
           path: LiveContainer
           submodules: recursive
           persist-credentials: false
@@ -82,19 +82,19 @@ jobs:
                  "$PWD/build-components/SideStoreSupport.framework/SideStoreSupport" \
                  "$PWD/build-components/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
 
-      - name: Download Official v6.0.1 Base IPA
+      - name: Download Official v6.0.2 Base IPA
         run: |
-          curl -fSL "https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.1/LiveContainer-SideStore-v6.0.1.ipa" -o official-v6.0.1.ipa
-          shasum -a 256 official-v6.0.1.ipa
-          echo "eaca3f28b32b4a14acc0b1bf16237348f528de18a6eed37552b80d65fb9f84d3  official-v6.0.1.ipa" | shasum -a 256 -c -
+          curl -fSL "https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.2/LiveContainer-SideStore-v6.0.2.ipa" -o official-v6.0.2.ipa
+          shasum -a 256 official-v6.0.2.ipa
+          echo "77b713097ea6d3194e8421b589cf825a4096f567fbd1056130324e83d9d79435  official-v6.0.2.ipa" | shasum -a 256 -c -
 
-      - name: Package LiveContainer-SideStore-v6.0.1.ipa with Patches
+      - name: Package LiveContainer-SideStore-v6.0.2.ipa with Patches
         id: package
         run: |
           set -euxo pipefail
           command -v ldid || brew install ldid
           mkdir -p ipa-work
-          unzip -q official-v6.0.1.ipa -d ipa-work
+          unzip -q official-v6.0.2.ipa -d ipa-work
           APP="ipa-work/Payload/LiveContainer.app"
 
           TARGET_TL="$APP/Frameworks/TweakLoader.dylib"
@@ -166,20 +166,20 @@ jobs:
 
           # Repackage the final IPA
           cd ipa-work
-          zip -qr ../LiveContainer-SideStore-v6.0.1.ipa Payload -x "._*" -x ".DS_Store" -x "__MACOSX"
+          zip -qr ../LiveContainer-SideStore-v6.0.2.ipa Payload -x "._*" -x ".DS_Store" -x "__MACOSX"
           cd ..
 
-          IPA="LiveContainer-SideStore-v6.0.1.ipa"
+          IPA="LiveContainer-SideStore-v6.0.2.ipa"
           unzip -tq "$IPA"
           DIGEST=$(shasum -a 256 "$IPA" | awk '{print $1}')
           echo "sha256=$DIGEST" >> "$GITHUB_OUTPUT"
           printf '### %s\n\nCommit `%s`\n\nSHA-256 `%s`\n' "$IPA" "$GITHUB_SHA" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload LiveContainer-SideStore-v6.0.1.ipa
+      - name: Upload LiveContainer-SideStore-v6.0.2.ipa
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: LiveContainer-SideStore-v6.0.1.ipa
-          path: LiveContainer-SideStore-v6.0.1.ipa
+          name: LiveContainer-SideStore-v6.0.2.ipa
+          path: LiveContainer-SideStore-v6.0.2.ipa
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -196,7 +196,7 @@ jobs:
           fi
 
           # A rerun must never replace the IPA or link it to a different source archive.
-          TAG="v6.0.1-patch-${GITHUB_SHA::12}"
+          TAG="v6.0.2-patch-${GITHUB_SHA::12}"
           TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
             --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
           if [[ -n "$TAG_SHA" ]]; then
@@ -210,10 +210,10 @@ jobs:
             fi
           fi
 
-          IPA="LiveContainer-SideStore-v6.0.1.ipa"
-          TITLE="LiveContainer-SideStore v6.0.1 (patched ${GITHUB_SHA::12})"
+          IPA="LiveContainer-SideStore-v6.0.2.ipa"
+          TITLE="LiveContainer-SideStore v6.0.2 (patched ${GITHUB_SHA::12})"
           cat > release-notes.md <<EOF
-          Patched build of the official v6.0.1 IPA with guest orientation, refresh scheduling and recovery, and embedded SideStore settings and signing repair.
+          Patched build of the official v6.0.2 IPA with guest orientation, refresh scheduling and recovery, and embedded SideStore settings and signing repair.
 
           [Source commit ${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) · [Build ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT})
 

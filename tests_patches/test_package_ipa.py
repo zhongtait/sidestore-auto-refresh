@@ -9,13 +9,13 @@ import unittest
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/package-ipa.yml"
 COMMIT = "0123456789abcdef" * 2 + "01234567"
 DIGEST = "b" * 64
-IPA = "LiveContainer-SideStore-v6.0.1.ipa"
+IPA = "LiveContainer-SideStore-v6.0.2.ipa"
 
 FAKE_GH = r"""
 gh() {
     case "$1 $2" in
         "api repos/example/fork/commits/main") echo "$HEAD_SHA" ;;
-        "api repos/example/fork/git/matching-refs/tags/v6.0.1-patch-0123456789ab") echo "$EXISTING_TAG" ;;
+        "api repos/example/fork/git/matching-refs/tags/v6.0.2-patch-0123456789ab") echo "$EXISTING_TAG" ;;
         "release view") test "$PUBLISHED" = yes ;;
         "release create") printf '%s\n' "$@" > created ;;
         *) echo "Unexpected call $*" >&2; exit 2 ;;
@@ -52,7 +52,7 @@ class IPAReleaseTests(unittest.TestCase):
         for tag in ("", COMMIT):
             with self.subTest(tag=tag):
                 args = self.run_release(tag=tag)
-                self.assertEqual(args[:4], ["release", "create", "v6.0.1-patch-0123456789ab", IPA])
+                self.assertEqual(args[:4], ["release", "create", "v6.0.2-patch-0123456789ab", IPA])
                 self.assertEqual(args[args.index("--target") + 1], COMMIT)
                 self.assertIn("--latest", args)
 
