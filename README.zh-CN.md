@@ -4,10 +4,12 @@
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Русский](README.ru.md) · [עברית](README.he.md)
 <!-- /README language selector -->
 
+**[新版界面操作指南](docs/USER_GUIDE.zh-CN.md)** · [隐藏功能和手势](docs/USER_GUIDE.zh-CN.md#隐藏功能和手势) · [全部错误码](docs/ERROR_CODES.zh-CN.md) · [离线查询](docs/ERROR_CODES.zh-CN.html) · [常见错误速查](docs/USER_GUIDE.zh-CN.md#常见错误速查)
+
 
 独立的 LiveContainer + SideStore 构建，在统一界面中管理客体应用、签名、安装和设备端续签。
 
-日常操作使用 **Home / Apps / Sources / Refresh / Settings**。首次安装和配对需要电脑。续签需要 **Wi-Fi 和一个小型 VPN 应用**（请参阅[设置 VPN](#vpn)），不承诺仅使用蜂窝网络即可续签。
+日常操作使用 **Home / Apps / Sources / Settings**。首次安装和配对需要电脑。续签需要 **Wi-Fi 和一个小型 VPN 应用**（请参阅[设置 VPN](#vpn)），不承诺仅使用蜂窝网络即可续签。
 
 这不是 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或 [SideStore](https://github.com/SideStore/SideStore) 的官方发行版。
 
@@ -16,6 +18,16 @@
 <a id="verification-status"></a>
 ## 下载
 
+**[下载本仓库最新补丁版](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
+
+在发行页的 **Assets** 下下载 `LiveContainer-SideStore-v6.0.1.ipa`。安装前，请核对该发行页或对应 GitHub Actions 构建摘要中的 SHA-256。每个新版本都有指向构建所用提交的独立标签。
+
+GitHub 的源码压缩包不能直接安装。请查看发行说明，了解已知限制和真机测试范围。
+
+<details>
+<summary>上游 v6.0.2 与校验值</summary>
+
+
 **[下载 v6.0.2 IPA](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.2/LiveContainer-SideStore-v6.0.2.ipa)** · [发行说明与限制](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.2)
 
 文件：`LiveContainer-SideStore-v6.0.2.ipa`
@@ -23,6 +35,8 @@
 SHA-256：`77b713097ea6d3194e8421b589cf825a4096f567fbd1056130324e83d9d79435`
 
 GitHub 源码压缩包不是可安装的 IPA。请核对文件名和校验值，不要只看应用内显示的版本。具体构建的验证范围和已知限制见发行说明；构建成功不代表所有真机流程均已通过验证。
+
+</details>
 
 <a id="installation"></a>
 ## 安装
@@ -97,9 +111,9 @@ SideStore 支持这种方式，但**尚未在装有本合并应用的真机上�
 认证使用外部 Mac anisette 服务 `mac-ani.jkcoxson.com`，并在 Keychain 中保留其身份信息。这涉及对第三方的网络与隐私信任，并非完全本地认证。登录前请评估这项依赖，不要公开服务提供方的身份数据。
 
 1. 连接 Wi-Fi 和 VPN 后，在应用中打开 **Settings → Account and Signing → Sign In / Authenticate**。
-2. 打开 **Refresh**，先执行一次手动续签。
+2. 打开 **首页 → 全部刷新**，先执行一次手动续签。
 3. 在续签历史和验证结果中确认最终成功。任务开始或控制权交接并不代表续签成功。
-4. 手动续签成功后，再在 **Refresh** 中开启自动续签，选择可用的每六小时、每天或每周计划。
+4. 手动续签成功后，再在 **首页 → 计划** 中开启自动续签，选择可用的每六小时、每天或每周计划。
 5. 在 iOS 中开启后台 App 刷新；如需续签和到期提醒，请允许通知。
 
 完成首次设置后，受支持的续签方式通常无需保持电脑连接。**后台执行尽力而为，不保证准时运行**：实际运行时间由 iOS 决定。请在签名到期前检查最近一次已验证的续签结果，设定时间不是精确闹钟。
@@ -160,6 +174,15 @@ LiveContainer2 只打开你共享给它的应用。这样可以同时打开两�
 - 你在 LiveContainer 中最后打开的是它自己的界面，并且没有在 App 切换器中关闭它。当 LiveContainer 中打开了其他应用时，无法开始续签。LiveContainer2 中的应用不会造成影响。
 
 在 6.0.2 及更新的版本中，**主页 → 打开“刷新管理器”**会显示自动刷新正在做什么以及在等待什么。如果出现问题，请在该页面轻点**复制刷新诊断信息**，并将文本附在报告中。
+
+<a id="router-loopback"></a>
+### 路由器回环与 Loon（实验性）
+
+在 iOS 26.4 及以上版本，如果路由器已配置同网段双地址回环，保持 Loon 连接，并开启 **设置 → 连接 → 使用本地 VPN**。路由器同时给其他应用提供的跨网段回环可以保留。
+
+当同一条纯 IPv4 隧道在当前私有 Wi-Fi 子网内只有两个相邻的 `/32` 目标时，刷新会临时优先使用较大的地址，保留已保存的设备地址设置。识别到这对路由时，刷新不会拉起 LocalDevVPN。地址不明确时沿用内置 SideStore 的选址逻辑。
+
+如果「全部刷新」失败，复制的诊断中 `router_loopback_pair=detected` 表示主应用发现了这对路由，`router_loopback_hint=registered` 表示内置服务已读回临时地址。实际连接仍取决于设备探测、配对和 CoreDevice 心跳。
 
 <a id="build-it-yourself"></a>
 ## 开发

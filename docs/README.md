@@ -1,8 +1,10 @@
 # Architecture
 
+[操作指南（简体中文）](USER_GUIDE.zh-CN.md) · [全部错误码](ERROR_CODES.zh-CN.md) · [离线查询](ERROR_CODES.zh-CN.html)
+
 LiveContainer hosts the interface and guest apps. Embedded SideStore handles
 accounts, provisioning, installation and refresh through a bounded service bridge.
-Normal use stays in Home, Apps, Sources, Refresh and Settings.
+In the fork, daily use stays in Home, Apps, Sources and Settings.
 
 ## Components
 

@@ -14,6 +14,16 @@ QUESTIONS = [ROOT / path.name.replace('README', 'FAQ') for path in GUIDES]
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_download_sections_point_to_the_patched_release(self):
+        for path in GUIDES:
+            text = path.read_text()
+            download = text.split('<a id="verification-status">', 1)[1].split('<details>', 1)[0]
+            self.assertIn('https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)', download, path.name)
+            self.assertRegex(download, r'LiveContainer-SideStore-v\d+\.\d+\.\d+\.ipa', path.name)
+            self.assertIn('SHA-256', download, path.name)
+            self.assertNotIn('NRG-Wardog/', download, path.name)
+            self.assertNotRegex(download, r'[a-f0-9]{64}', path.name)
+
     def test_current_guides_select_one_matching_release_asset(self):
         english = GUIDES[0].read_text()
         releases = re.findall(r'releases/download/(v\d+\.\d+\.\d+)/LiveContainer-SideStore-(v\d+\.\d+\.\d+)\.ipa', english)
@@ -26,11 +36,13 @@ class DocumentationTests(unittest.TestCase):
             self.assertEqual(set(assets), {(version, version)}, path.name)
             self.assertIn('releases/tag/' + version, text, path.name)
 
-    def test_docs_contains_only_general_architecture(self):
-        self.assertEqual({p.relative_to(ROOT / "docs").as_posix() for p in (ROOT / "docs").rglob("*") if p.is_file()}, {"README.md"})
+    def test_docs_contains_only_architecture_and_user_reference(self):
+        docs = ROOT / "docs"
+        self.assertEqual({p.relative_to(docs).as_posix() for p in docs.rglob("*") if p.is_file()},
+                         {"README.md", "USER_GUIDE.zh-CN.md", "ERROR_CODES.zh-CN.md", "ERROR_CODES.zh-CN.html"})
 
     def test_current_documentation_links_exist(self):
-        paths = GUIDES + QUESTIONS + [ROOT / 'CONTRIBUTING.md', ROOT / 'ci/README.md', ROOT / 'docs/README.md']
+        paths = GUIDES + QUESTIONS + [ROOT / 'CONTRIBUTING.md', ROOT / 'ci/README.md', *(ROOT / 'docs').glob('*.md')]
         for path in paths:
             for target in re.findall(r'\]\(([^\s)]+)(?:\s+"[^"]*")?\)', path.read_text()):
                 url = urlsplit(target.strip('<>'))

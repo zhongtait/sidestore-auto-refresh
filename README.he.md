@@ -7,7 +7,7 @@
 
 גרסה עצמאית של LiveContainer + SideStore עם ממשק מאוחד לאפליקציות אורחות, חתימה, התקנה ורענון במכשיר.
 
-השימוש הרגיל מתבצע דרך **Home / Apps / Sources / Refresh / Settings**. להתקנה ולצימוד הראשוניים נדרש מחשב. לרענון נדרשים **Wi-Fi ואפליקציית VPN קטנה**, ראו [הגדרת ה-VPN](#vpn). אין הבטחה לרענון דרך חיבור סלולרי בלבד.
+השימוש הרגיל מתבצע דרך **Home / Apps / Sources / Settings**. להתקנה ולצימוד הראשוניים נדרש מחשב. לרענון נדרשים **Wi-Fi ואפליקציית VPN קטנה**, ראו [הגדרת ה-VPN](#vpn). אין הבטחה לרענון דרך חיבור סלולרי בלבד.
 
 זו אינה גרסה רשמית של [LiveContainer](https://github.com/LiveContainer/LiveContainer) או [SideStore](https://github.com/SideStore/SideStore).
 
@@ -16,6 +16,16 @@
 <a id="verification-status"></a>
 ## הורדה
 
+**[הורדת הגרסה העדכנית עם התיקונים](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
+
+בקטע **Assets** הורידו את `LiveContainer-SideStore-v6.0.1.ipa`. לפני ההתקנה השוו את ערך ה־SHA-256 לערך שבדף הגרסה או בסיכום הבנייה המתאים ב־GitHub Actions. לכל גרסה חדשה יש תג משלה שמצביע על הקומיט שממנו נבנתה.
+
+אי אפשר להתקין את ארכיוני קוד המקור של GitHub כקובצי IPA. עיינו בהערות הגרסה למידע על מגבלות ידועות ועל היקף הבדיקות במכשירים.
+
+<details>
+<summary>גרסת המקור v6.0.2 ואימות</summary>
+
+
 **[הורדת IPA בגרסה v6.0.2](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.2/LiveContainer-SideStore-v6.0.2.ipa)** · [הערות גרסה ומגבלות](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.2)
 
 קובץ: `LiveContainer-SideStore-v6.0.2.ipa`
@@ -23,6 +33,8 @@
 SHA-256: `77b713097ea6d3194e8421b589cf825a4096f567fbd1056130324e83d9d79435`
 
 ארכיוני קוד המקור של GitHub אינם קובצי IPA להתקנה. יש לבדוק את שם הקובץ ואת סכום הביקורת, ולא רק את מספר הגרסה שמוצג באפליקציה. היקף הבדיקות והמגבלות מופיעים בהערות הגרסה. הצלחת הבנייה אינה הוכחה שכל פעולה עובדת בכל מכשיר.
+
+</details>
 
 <a id="installation"></a>
 ## התקנה

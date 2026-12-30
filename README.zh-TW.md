@@ -7,7 +7,7 @@
 
 獨立的 LiveContainer + SideStore 建置版本，在統一介面中管理客體 App、簽署、安裝和裝置端重新簽署。
 
-日常操作使用 **Home / Apps / Sources / Refresh / Settings**。首次安裝和配對需要電腦。重新簽署需要 **Wi-Fi 和一個小型 VPN App**（請參閱[設定 VPN](#vpn)），不承諾只透過行動網路即可重新簽署。
+日常操作使用 **Home / Apps / Sources / Settings**。首次安裝和配對需要電腦。重新簽署需要 **Wi-Fi 和一個小型 VPN App**（請參閱[設定 VPN](#vpn)），不承諾只透過行動網路即可重新簽署。
 
 這不是 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或 [SideStore](https://github.com/SideStore/SideStore) 的官方版本。
 
@@ -16,6 +16,16 @@
 <a id="verification-status"></a>
 ## 下載
 
+**[下載本儲存庫最新修補版](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
+
+在發行頁面的 **Assets** 下下載 `LiveContainer-SideStore-v6.0.1.ipa`。安裝前，請核對該頁面或對應的 GitHub Actions 建置摘要中的 SHA-256。每個新版本都有獨立標籤，指向建置時使用的原始碼提交。
+
+GitHub 的原始碼壓縮檔無法直接安裝。請查看版本說明，瞭解已知限制和實機測試範圍。
+
+<details>
+<summary>上游 v6.0.2 與校驗值</summary>
+
+
 **[下載 v6.0.2 IPA](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.2/LiveContainer-SideStore-v6.0.2.ipa)** · [版本說明與限制](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.2)
 
 檔案：`LiveContainer-SideStore-v6.0.2.ipa`
@@ -23,6 +33,8 @@
 SHA-256：`77b713097ea6d3194e8421b589cf825a4096f567fbd1056130324e83d9d79435`
 
 GitHub 原始碼壓縮檔不是可安裝的 IPA。請核對檔名和校驗值，不要只看 App 內顯示的版本。特定建置版本的驗證範圍和已知限制請見版本說明；建置成功不代表所有實機流程均已通過驗證。
+
+</details>
 
 <a id="installation"></a>
 ## 安裝

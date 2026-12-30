@@ -7,7 +7,7 @@
 
 An independent LiveContainer + SideStore build with a unified interface for guest apps, signing, installation, and on-device refresh.
 
-Normal use stays in **Home / Apps / Sources / Refresh / Settings**. A computer is needed for initial installation and pairing. Refreshing needs **Wi-Fi and a small VPN app**, see [Set up the VPN](#vpn); cellular-only refresh is not a supported promise.
+Normal use stays in **Home / Apps / Sources / Settings**. A computer is needed for initial installation and pairing. Refreshing needs **Wi-Fi and a small VPN app**, see [Set up the VPN](#vpn); cellular-only refresh is not a supported promise.
 
 This is not an official [LiveContainer](https://github.com/LiveContainer/LiveContainer) or [SideStore](https://github.com/SideStore/SideStore) release.
 
@@ -16,6 +16,16 @@ This is not an official [LiveContainer](https://github.com/LiveContainer/LiveCon
 <a id="verification-status"></a>
 ## Download
 
+**[Latest patched release](https://github.com/zhongtait/sidestore-auto-refresh/releases/latest)**
+
+Under **Assets**, download `LiveContainer-SideStore-v6.0.1.ipa`. Before installing, compare its SHA-256 with the value on that release page or in the corresponding GitHub Actions build summary. Each new release has a tag for its source commit.
+
+GitHub’s source archives contain code only. Check the release notes for known limitations and the extent of device testing.
+
+<details>
+<summary>Upstream v6.0.2 and verification</summary>
+
+
 **[Download v6.0.2 IPA](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/download/v6.0.2/LiveContainer-SideStore-v6.0.2.ipa)** · [Release notes and limitations](https://github.com/NRG-Wardog/sidestore-auto-refresh/releases/tag/v6.0.2)
 
 File: `LiveContainer-SideStore-v6.0.2.ipa`
@@ -23,6 +33,8 @@ File: `LiveContainer-SideStore-v6.0.2.ipa`
 SHA-256: `77b713097ea6d3194e8421b589cf825a4096f567fbd1056130324e83d9d79435`
 
 GitHub source archives are not installable IPAs. Verify the filename and checksum, not just the displayed app version. Read the release notes for exact-build verification and known limitations; a successful build is not proof that every device flow works.
+
+</details>
 
 <a id="installation"></a>
 ## Install
