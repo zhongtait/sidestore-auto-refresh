@@ -270,6 +270,10 @@ def patch_operation_sheet(shell: str) -> str:
     sheet = original
     # The upstream verifier now recognizes refreshApp directly. Keep its
     # retry, reconciliation, VPN and diagnostic paths for every operation.
+    # A private stored DynamicProperty makes the synthesized memberwise
+    # initializer private. The shell still presents this sheet by request.
+    sheet = replace(sheet, "    let request: V3OperationRequest", '''    let request: V3OperationRequest
+    init(request: V3OperationRequest) { self.request = request }''')
     sheet = replace(sheet, "    @State private var copied = false", "\n".join((
         "    @State private var copied = false",
         "    @State private var recordedSelectionCompletion = false",

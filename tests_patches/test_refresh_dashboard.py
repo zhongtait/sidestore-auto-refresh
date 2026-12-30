@@ -311,6 +311,22 @@ class RefreshDashboardTests(unittest.TestCase):
                       declaration(settings, "var body: some View"))
 
     @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_operation_sheet_is_constructible_by_the_shell(self):
+        dashboard.patch_repository(self.root)
+        shell = self.views()[0]
+        sheet = declaration(shell, "struct V3OperationSheet: View {")
+        self.assertIn("V3OperationSheet(request: request).environmentObject(status)", shell)
+        source = self.root / "Sheet.swift"
+        members = [next(line for line in sheet.splitlines() if token in line)
+                   for token in ("let request: V3OperationRequest", "var refreshActivity = LCRefreshActivity()")]
+        begin = sheet.index("init(request: V3OperationRequest)")
+        members.append(sheet[sheet.rfind("\n", 0, begin) + 1:declaration_end(sheet, begin)])
+        source.write_text("struct V3OperationRequest {}\nstruct LCRefreshActivity {}\n"
+                          + "struct V3OperationSheet {\n" + "\n".join(members) + "\n}\n"
+                          + "let request = V3OperationRequest()\nlet sheet = V3OperationSheet(request: request)\n")
+        subprocess.run(["swiftc", "-typecheck", str(source)], check=True, timeout=60)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
     def test_hidden_sources_routes_do_not_queue_an_add_or_select_a_missing_tab(self):
         dashboard.patch_repository(self.root)
         shell, manager, _, _ = self.views()
