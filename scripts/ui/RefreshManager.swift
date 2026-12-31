@@ -49,8 +49,8 @@ private struct LCRefreshAppMenu: View {
                 Menu {
                     ForEach(apps) { app in
                         Button { selection = app } label: {
-                            Text(verbatim: app.name)
-                            Text(verbatim: app.bundleID)
+                            Text(verbatim: app.lcDisplayName)
+                            if app.lcDisplayName != app.bundleID { Text(verbatim: app.bundleID) }
                         }
                     }
                 } label: {
@@ -141,13 +141,13 @@ private extension LCEmbeddedSideStoreRefreshView {
             HStack(spacing: 12) {
                 LCRefreshResultIcon(result: result, skipped: skipped)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: language.ui("Last result")).font(.caption).foregroundColor(.secondary)
+                    Text(verbatim: language.ui("Last result")).font(.caption).modifier(LCDetailText())
                     Text(verbatim: skipped > 0 ? language.skippedRefresh(skipped) :
                         language.ui(LiveContainerRefreshHistoryPresentation.resultKey(result))).font(.headline)
                     if let date {
                         let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
                         Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
-                            .font(.subheadline).foregroundColor(.secondary)
+                            .font(.subheadline).modifier(LCDetailText())
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)

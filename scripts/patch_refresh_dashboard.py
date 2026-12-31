@@ -84,6 +84,20 @@ def patch_shell(shell: str, home: str) -> str:
                             .foregroundColor(.accentColor)'''
     shell = replace(shell, icon, "                        V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 56)")
     detail = region(shell, "struct V3SideStoreAppDetail: View {", "struct V3SourcesView: View {")
+    identity = region(detail, '                            Text(app.name)',
+                      '                            Text(V3Localization.format("Version %@",')
+    shell = replace(shell, identity, '''                            Text(verbatim: app.lcDisplayName)
+                                .font(.title3.weight(.bold))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                            if app.lcDisplayName != app.bundleID {
+                                Text(verbatim: app.bundleID)
+                                    .font(.footnote).modifier(LCDetailText())
+                                    .textSelection(.enabled)
+                            }
+''')
+    shell = replace(shell, '.navigationTitle(app?.name ?? V3Localization.string("App",',
+                    '.navigationTitle(app?.lcDisplayName ?? V3Localization.string("App",')
     expiration = region(detail, '                    HStack {\n                        Label("Expires",',
                         '                }\n                Section("Actions")')
     shell = replace(shell, expiration, '''                    if let expiration = LCAppValidity.expiration(of: app, stale: status.isStale) {
@@ -94,7 +108,7 @@ def patch_shell(shell: str, home: str) -> str:
                         Label {
                             Text(verbatim: V3AppLanguage.resolve(dateLocale.identifier).ui("Not available"))
                         } icon: { Image(systemName: "calendar.badge.clock") }
-                        .foregroundColor(.secondary)
+                        .modifier(LCDetailText())
                     }
 ''')
 
@@ -159,7 +173,7 @@ def patch_expiry_labels(shell: str) -> str:
                     let language = V3AppLanguage.resolve(dateLocale.identifier)
                     Label {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: language.hostBadge + " · " + app.name)
+                            Text(verbatim: language.hostBadge + " · " + app.lcDisplayName)
                             V3LocalizedText(app.certificateStatus.capitalized).foregroundColor(.secondary)
                             if let expiration = LCAppValidity.expiration(of: app, stale: status.isStale) {
                                 LCAppExpiryInfo(expiration: expiration, language: language).font(.footnote)
@@ -225,7 +239,7 @@ def patch_refresh_controls(shell: str) -> str:
     rows = replace(rows, row_label, '''                Text(verbatim: displayName.isEmpty ? row.bundleID : displayName)
                     .font(.headline)
                 if !displayName.isEmpty && !row.bundleID.isEmpty && displayName != row.bundleID {
-                    Text(verbatim: row.bundleID).font(.caption).foregroundColor(.secondary)
+                    Text(verbatim: row.bundleID).font(.footnote).modifier(LCDetailText())
                 }
                 Text(verbatim: outcome).font(.subheadline.weight(.medium))
 ''')
@@ -521,7 +535,7 @@ def patch_sidestore_sections(shell: str) -> str:
                            let date = status.certificateExpiration, date > .distantPast, date < .distantFuture {
                             let language = V3AppLanguage.resolve(dateLocale.identifier)
                             Text(verbatim: language.shortExpiry(LCAppValidity.dateText(date, language: language)))
-                                .font(.subheadline).foregroundColor(.secondary)
+                                .font(.subheadline).modifier(LCDetailText())
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -783,7 +797,7 @@ def patch_refresh(view: str) -> str:
     detail = region(view, '                if let detail = entry.values["detail"], !detail.isEmpty {',
                     '            }\n            .frame(maxWidth: .infinity, alignment: .leading)')
     view = replace(view, detail, r'''                if let summary = LCProblemCardText.historySummary(entry.values, language: language) {
-                    Text(verbatim: summary).font(.footnote).foregroundColor(.secondary)
+                    Text(verbatim: summary).font(.footnote).modifier(LCDetailText())
                 }
                 if !isSelectingHistory, let details = LCProblemCardText.historyDetails(entry.values) {
                     LCDiagnosticDisclosure(details: details)
@@ -815,7 +829,9 @@ def patch_repository(target_dir: Path) -> bool:
                for path in (SHELL, REFRESH, SETTINGS, APP_LIST, MULTITASK)}
     if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
         if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V4" in sources[SETTINGS]
-                and "if refresh.showsVerifiedSuccess && !activity.uncertain {" in sources[SHELL]):
+                and "if refresh.showsVerifiedSuccess && !activity.uncertain {" in sources[SHELL]
+                and "struct LCDetailText: ViewModifier" in sources[SHELL]
+                and "Text(verbatim: app.lcDisplayName)" in sources[REFRESH]):
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")
 

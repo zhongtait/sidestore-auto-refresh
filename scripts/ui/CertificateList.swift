@@ -28,7 +28,7 @@ private extension V3CertificatesView {
                     V3Localization.prose(failure.recovery, language: certificateLanguage))
                     .font(.subheadline)
                 Text(verbatim: V3Localization.string("Error ID:", language: certificateLanguage) + " " + failure.diagnosticCode)
-                    .font(.footnote).foregroundColor(.secondary).textSelection(.enabled)
+                    .font(.footnote).modifier(LCDetailText()).textSelection(.enabled)
             }
             .fixedSize(horizontal: false, vertical: true)
             LCDiagnosticDisclosure(details: V3DiagnosticCopy.details(
@@ -64,10 +64,10 @@ private extension V3CertificatesView {
                 Label {
                     Text(verbatim: certificateLanguage.ui("Not available"))
                 } icon: { Image(systemName: "calendar") }
-                    .font(.subheadline).foregroundColor(.secondary)
+                    .font(.subheadline).modifier(LCDetailText())
             }
             if !name.isEmpty && name != cert.serial {
-                Text(verbatim: cert.serial).font(.footnote.monospaced()).foregroundColor(.secondary)
+                Text(verbatim: cert.serial).font(.footnote.monospaced()).modifier(LCDetailText())
                     .environment(\.layoutDirection, .leftToRight).textSelection(.enabled)
             }
             if #available(iOS 16, *) {

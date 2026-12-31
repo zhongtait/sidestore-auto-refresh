@@ -220,7 +220,7 @@ struct V3RefreshAllButton: View {
             }
             if refresh.attempt.monitorExpired && !refresh.attempt.isTerminal {
                 V3LocalizedText("The monitoring window ended before a confirmed result. The refresh may still be running; nothing is confirmed.")
-                    .font(.footnote).foregroundColor(.orange)
+                    .font(.footnote).foregroundColor(.primary)
                 Button { refresh.checkAgain() } label: { Text("Check Again").frame(minHeight: 44) }
                 Button { refresh.acknowledge() } label: { Text("Stop Waiting").frame(minHeight: 44) }
             }
@@ -234,8 +234,8 @@ struct V3RefreshAllButton: View {
             if activity.health == "HOST_REFRESH_AWAITING_RELAUNCH" && !refresh.isTerminal {
                 Label {
                     Text(verbatim: language.ui("Host Refresh Awaiting Relaunch"))
-                } icon: { Image(systemName: "arrow.clockwise.circle") }
-                    .font(.footnote).foregroundColor(.orange)
+                } icon: { Image(systemName: "arrow.clockwise.circle").foregroundColor(.orange) }
+                .font(.footnote).foregroundColor(.primary)
             } else if !busy {
                 if route?.app != nil && refresh.isTerminal {
                     Text("Refresh All").font(.caption).foregroundColor(.secondary)
@@ -312,7 +312,7 @@ struct V3RefreshAllButton: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("Selected App").font(.caption).foregroundColor(.secondary)
-                Text(verbatim: app.name).font(.headline)
+                Text(verbatim: app.lcDisplayName).font(.headline)
                 Group {
                     if status.isStale {
                         Text(verbatim: language.ui("Not available"))
@@ -348,7 +348,7 @@ struct V3RefreshAllButton: View {
                 Label("Refresh", systemImage: "arrow.clockwise")
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 32)
             }
-            .accessibilityLabel(Text(verbatim: V3Localization.format("Refresh %@", app.name, language: language)))
+            .accessibilityLabel(Text(verbatim: V3Localization.format("Refresh %@", app.lcDisplayName, language: language)))
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(current?.isActive != true || !status.canRefreshSelectedApp ||
@@ -383,7 +383,7 @@ struct V3RefreshAllButton: View {
 
     @ViewBuilder private var feedback: some View {
         if !uncertaintyNotice.isEmpty {
-            Text(verbatim: LCProblemCardText.summary(uncertaintyNotice, language: language)).font(.footnote).foregroundColor(.orange)
+            Text(verbatim: LCProblemCardText.summary(uncertaintyNotice, language: language)).font(.footnote).foregroundColor(.primary)
         }
         if refresh.showsVerifiedSuccess && !activity.uncertain {
             Button {
@@ -444,7 +444,7 @@ struct V3RefreshAllButton: View {
             }
         } else if activity.uncertain {
             Text(verbatim: language.uncertainHelp)
-                .font(.footnote).foregroundColor(.orange)
+                .font(.footnote).foregroundColor(.primary)
         }
     }
 

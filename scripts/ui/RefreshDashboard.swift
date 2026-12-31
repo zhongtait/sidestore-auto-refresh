@@ -81,11 +81,13 @@ struct LCScheduleDiagnostics: View {
                     (strategy == "native_without_alarmkit" ? "Standard" : "Limited")
                 Text(verbatim: V3Localization.format("Protection: %@", language.ui(protection), language: language))
                     .font(.footnote)
-                Text(verbatim: language.catchUpHint).font(.footnote).foregroundColor(.secondary)
+                    Text(verbatim: language.catchUpHint).font(.footnote).modifier(LCDetailText())
                 if let snapshot {
                     if !snapshot.backgroundAvailable {
-                        Text(verbatim: language.backgroundUnavailable)
-                            .font(.footnote).foregroundColor(.orange)
+                        Label {
+                            Text(verbatim: language.backgroundUnavailable).foregroundColor(.primary)
+                        } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange) }
+                        .font(.footnote)
                     }
                     Text(verbatim: language.refreshTimes(callback: snapshot.lastCallback, attempt: snapshot.lastAttempt))
                         .font(.footnote)
@@ -116,7 +118,7 @@ private struct LCAppExpiry {
     static func earliest(in apps: [V3SideStoreApp]) -> Self? {
         apps.lazy.compactMap { app -> Self? in
             guard let date = LCAppValidity.expiration(of: app, stale: false) else { return nil }
-            return Self(name: app.name, date: date)
+            return Self(name: app.lcDisplayName, date: date)
         }.min { $0.date < $1.date }
     }
 }
@@ -137,7 +139,7 @@ private struct LCExpiryHeadline: View {
                         .font(.system(.largeTitle, design: .rounded).bold().monospacedDigit())
                     let name = Text(verbatim: expiry.name).font(.headline)
                     let date = Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiry.date, language: language)))
-                        .font(.subheadline).foregroundColor(.secondary)
+                        .font(.subheadline).modifier(LCDetailText())
                     if #available(iOS 16, *) {
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -170,7 +172,7 @@ private struct LCExpiryHeadline: View {
                 .foregroundColor(validity == .expired ? .red : (validity.urgent ? .orange : .secondary))
                 .accessibilityHidden(true)
             Text(verbatim: V3AppLanguage.resolve(locale.identifier).nextExpiryTitle)
-                .foregroundColor(.secondary)
+                .modifier(LCDetailText())
             Spacer(minLength: 0)
             Image(systemName: "chevron.forward").font(.caption.bold())
                 .foregroundColor(.secondary).accessibilityHidden(true)
@@ -212,15 +214,15 @@ private struct V3HomeView: View {
                                 Label {
                                     Text(verbatim: LCProblemCardText.summary(lastError, language: .resolve(dateLocale.identifier)))
                                         .font(.footnote).fixedSize(horizontal: false, vertical: true)
-                                } icon: { Image(systemName: "exclamationmark.triangle.fill") }
-                                .foregroundColor(.orange)
+                                } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange) }
+                                .foregroundColor(.primary)
                             }
                         } else if refreshState == "REFRESH_DEADLINE_MISSED" {
                             Button { status.openRefresh(on: sharedModel, page: .history) } label: {
                                 Label {
                                     Text(verbatim: V3AppLanguage.resolve(dateLocale.identifier).ui("Refresh Deadline Missed"))
-                                } icon: { Image(systemName: "exclamationmark.triangle.fill") }
-                                    .foregroundColor(.orange)
+                                } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange) }
+                                .foregroundColor(.primary)
                             }
                         }
                     }
@@ -318,7 +320,7 @@ private struct V3HomeView: View {
                     .frame(width: 24).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     V3LocalizedText(title).font(.body.weight(.medium))
-                    detail().font(.footnote).foregroundColor(.secondary)
+                    detail().font(.footnote).modifier(LCDetailText())
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -401,7 +403,7 @@ private struct V3HomeView: View {
                     }
                 }
                 .foregroundColor(.accentColor)
-                V3LocalizedText(title).font(.caption).foregroundColor(.secondary)
+                V3LocalizedText(title).font(.caption).modifier(LCDetailText())
             }
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)

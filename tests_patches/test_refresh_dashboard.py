@@ -141,6 +141,8 @@ class RefreshDashboardTests(unittest.TestCase):
         headline = declaration(shell, "private struct LCExpiryHeadline:")
         self.assertIn("ViewThatFits(in: .horizontal)", headline)
         self.assertIn(".monospacedDigit()", headline)
+        self.assertIn(".modifier(LCDetailText())", headline)
+        self.assertIn("contrast == .increased ? 1", declaration(shell, "struct LCDetailText:"))
         self.assertNotIn(".lineLimit(2)", headline)
         self.assertIn("if route.page == .history", manager)
         menu = declaration(manager, "private struct LCRefreshAppMenu:")
@@ -306,9 +308,14 @@ class RefreshDashboardTests(unittest.TestCase):
 
     def test_app_rows_prioritize_name_expiry_and_scope_without_shrinking_type(self):
         dashboard.patch_repository(self.root)
-        shell, _, _, apps = self.views()
+        shell, manager, _, apps = self.views()
         row = declaration(shell, "private struct LCSideloadedCard:")
-        self.assertIn('name.isEmpty ? app.bundleID : name', row)
+        for owner in (row, declaration(shell, "private struct LCAppExpiry {"),
+                      declaration(shell, "struct V3SideStoreAppDetail:"),
+                      declaration(shell, "private func selectedAction("),
+                      declaration(manager, "private struct LCRefreshAppMenu:")):
+            self.assertIn("app.lcDisplayName", owner)
+        self.assertIn(".modifier(LCDetailText())", row)
         self.assertIn('ViewThatFits(in: .horizontal)', row)
         self.assertIn('Color(uiColor: .secondarySystemBackground)', row)
         self.assertIn('app.isHost ? language.ui("Refresh All")', row)
@@ -476,6 +483,7 @@ class RefreshDashboardTests(unittest.TestCase):
                           + declaration(support, "public struct V3RefreshUncertaintyTicket") + "\n"
                           + declaration(support, "public enum V3RefreshUncertaintyAcknowledgmentPolicy") + "\n"
                           + dashboard.INTERFACE_COPY.read_text(encoding="utf-8") + "\n"
+                          + declaration(shell, "extension V3SideStoreApp {") + "\n"
                           + declaration(shell, "enum LCAppValidity:") + "\n"
                           + declaration(shell, "enum V3HostSigningState:") + "\n"
                           + declaration(shell, "enum V3JITLessReadiness:") + "\n"
@@ -488,7 +496,14 @@ class RefreshDashboardTests(unittest.TestCase):
                           encoding="utf-8")
         binary = self.root / "dashboard"
         subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)], check=True, timeout=90)
-        subprocess.run([str(binary)], check=True, timeout=30)
+        # The dashboard overrides several Chinese strings from the retained catalog.
+        # Check the actual on-screen labels against the guide, scoped to the relevant sections.
+        labels = subprocess.check_output([str(binary)], text=True, timeout=30).splitlines()
+        guide = (Path(__file__).resolve().parents[1] / "docs/USER_GUIDE.zh-CN.md").read_text(encoding="utf-8")
+        self.assertEqual(len(labels), 4)
+        for title, label in zip(("核对结果和排查", "核对结果和排查", "看懂剩余时间", "连接、签名和刷新"), labels):
+            section = guide.split(f"### {title}\n", 1)[1].split("\n##", 1)[0]
+            self.assertIn(f"「{label}」", section)
 
 
 TAB_HARNESS = r'''
@@ -599,6 +614,7 @@ struct V3SideStoreApp {
     let name: String
     let isActive: Bool
     let expirationDate: Date?
+    var bundleID = "com.example.app"
 }
 enum V3SharedRefreshStore { static var isAvailable = true }
 
@@ -617,6 +633,9 @@ enum V3SharedRefreshStore { static var isAvailable = true }
                     V3SideStoreApp(name: "sentinel", isActive: true, expirationDate: .distantFuture),
                     V3SideStoreApp(name: "invalid", isActive: true, expirationDate: Date(timeIntervalSinceReferenceDate: .nan))]
         precondition(LCAppExpiry.earliest(in: apps) == nil)
+        let unnamed = V3SideStoreApp(name: " \n\t", isActive: true, expirationDate: future)
+        precondition(LCAppExpiry.earliest(in: [unnamed])?.name == unnamed.bundleID)
+        precondition(V3SideStoreApp(name: "  测试  ", isActive: true, expirationDate: nil).lcDisplayName == "测试")
         apps.append(.init(name: "active", isActive: true, expirationDate: future))
         precondition(LCAppExpiry.earliest(in: apps)?.name == "active")
         apps.append(.init(name: "expired", isActive: true, expirationDate: past))
@@ -633,6 +652,10 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         precondition(V3AppLanguage.simplifiedChinese.ui("Profile renewal verified") == "续签已验证")
         precondition(V3AppLanguage.simplifiedChinese.ui("Refresh verified") == "续签已验证")
         precondition(V3AppLanguage.traditionalChinese.ui("Refresh verified") == "續簽已驗證")
+        let hans = V3AppLanguage.simplifiedChinese
+        for label in [hans.ui("Refresh verified"), hans.ui("Technical details"), hans.ui("Not available"), hans.portalSignInTitle] {
+            print(label)
+        }
         precondition(V3AppLanguage.traditionalChinese.ui("Clear Selection") == "取消選擇")
         let skipped = "Profile renewal was verified for the attempted targets; 2 running app(s) were skipped. Future launch and certificate trust are not guaranteed."
         let record = ["result": "profileOnlyRenewed", "detail": V3RefreshRenewalOutcome.profileOnlyRenewed.message + "\n" + skipped,

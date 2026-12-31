@@ -8,6 +8,25 @@ enum LCAppScope: Hashable {
     }
 }
 
+extension V3SideStoreApp {
+    // The presented name may be empty even when the installed app has an ID.
+    // Keep this fallback out of the service request and diagnostic payload.
+    var lcDisplayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? bundleID : trimmed
+    }
+}
+
+// Small dates and status labels need more contrast than secondary gray on a
+// light grouped surface. Use the system foreground at full strength on request.
+struct LCDetailText: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.foregroundColor(.primary.opacity(contrast == .increased ? 1 : 0.8))
+    }
+}
+
 enum LCAppRefreshTarget: Equatable {
     case selected(String), confirmAll, all
 
@@ -123,7 +142,7 @@ struct LCAppExpiryInfo: View {
     var body: some View {
         TimelineView(.everyMinute) { tick in
             if status.isStale {
-                Text(verbatim: language.ui("Not available")).foregroundColor(.secondary)
+                Text(verbatim: language.ui("Not available")).modifier(LCDetailText())
             } else {
                 let validity = LCAppValidity(expiration: expiration, now: max(tick.date, Date()))
                 VStack(alignment: .leading, spacing: 3) {
@@ -141,7 +160,7 @@ struct LCAppExpiryInfo: View {
                     }
                     .foregroundColor(.primary).font(.body.weight(.medium).monospacedDigit())
                     Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language)))
-                        .foregroundColor(.secondary)
+                        .modifier(LCDetailText())
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
@@ -204,10 +223,6 @@ private struct LCSideloadedCard: View {
     let progress: String?
 
     private var language: V3AppLanguage { .resolve(locale.identifier) }
-    private var name: String {
-        let name = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? app.bundleID : name
-    }
     private var subtitle: String {
         let version = app.version.isEmpty || app.version.hasPrefix("v") ? app.version : "v" + app.version
         return [app.isHost ? language.hostBadge : "", version].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -257,13 +272,13 @@ private struct LCSideloadedCard: View {
                     V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 52)
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: name).font(.headline)
+                    Text(verbatim: app.lcDisplayName).font(.headline)
                     if !subtitle.isEmpty {
-                        Text(verbatim: subtitle).font(.footnote).foregroundColor(.secondary)
+                        Text(verbatim: subtitle).font(.footnote).modifier(LCDetailText())
                     }
                     if let date = app.expirationDate, validity != .unknown, validity != .inactive {
                         Text(verbatim: language.shortExpiry(LCAppValidity.dateText(date, language: language)))
-                            .font(.footnote).foregroundColor(.secondary)
+                            .font(.footnote).modifier(LCDetailText())
                     }
                 }
                 .lineLimit(nil)
@@ -291,7 +306,7 @@ private struct LCSideloadedCard: View {
             }
             VStack(spacing: 2) {
                 if case .remaining = validity, busy == nil {
-                    Text(verbatim: language.remainingTitle).font(.caption).foregroundColor(.secondary)
+                    Text(verbatim: language.remainingTitle).font(.caption).modifier(LCDetailText())
                 }
                 Text(verbatim: value).font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundColor(.primary)
@@ -310,7 +325,7 @@ private struct LCSideloadedCard: View {
             Button { requestRefresh(confirmed: false) } label: { label }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: app.isHost ? language.ui("Refresh All") :
-                    V3Localization.format("Refresh %@", name, language: language)))
+                    V3Localization.format("Refresh %@", app.lcDisplayName, language: language)))
                 .accessibilityValue(Text(verbatim: value))
         } else {
             label.accessibilityElement(children: .combine)
