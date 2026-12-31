@@ -12,7 +12,7 @@ import sys
 from textwrap import dedent, indent
 
 
-MARKER = "LC_REFRESH_DASHBOARD_V5"
+MARKER = "LC_REFRESH_DASHBOARD_V6"
 VIEWS = Path("LiveContainerSwiftUI/Views")
 SHARED = VIEWS.parent / "Utilities/Shared.swift"
 MULTITASK = Path("MultitaskSupport/AppSceneViewController.m")
@@ -59,18 +59,44 @@ def groups(text: str, **starts: str) -> dict[str, str]:
     return {name: text[a:b].rstrip() for name, a, b in zip(starts, offsets, offsets[1:])}
 
 
+def account_value_row(source: str, title: str, symbol: str, inset: int) -> str:
+    """Keep the pinned identity and translation branches, replacing only the layout."""
+    label = "V3LocalizedLabel" if title == "Saved Apple ID" else "Label"
+    pad = " " * inset
+    start = pad + "HStack {\n" + pad + f'    {label}("{title}", systemImage: "{symbol}")\n' + pad + '    Spacer()\n'
+    end = pad + '        .foregroundColor(.secondary)\n' + pad + '        .lineLimit(1)\n'
+    a = unique(source, start)
+    b = source.index(end, a)
+    value = source[a + len(start):b]
+    if 'HStack {' in value or 'NavigationLink {' in value:
+        raise ValueError(f"Unexpected layout in {title}")
+    if value.strip().startswith('Group {'):
+        # The value builder handles the original if/else directly.
+        value = indent(dedent('\n'.join(value.splitlines()[1:-1])), pad + '    ') + '\n'
+    return replace(source, source[a:b + len(end)], pad + f'LCValueRow(Text("{title}")) {{\n' + value)
+
+
 def patch_shell(shell: str, home: str) -> str:
     policy = region(home, "    /// Derived from the same authoritative facts",
                     "    var body: some View {\n        NavigationView {")
     links = region(home, '                Section("Status & Identity") {',
                    '                Section("Automatic Refresh") {')
-    for label, icon in (("Signing Status", "signature"), ("Pairing Status", "link")):
-        title = f'                            Label("{label}", systemImage: "{icon}")'
-        links = replace(links, '                        HStack {\n' + title + '\n                            Spacer()',
-                        '                        VStack(alignment: .leading, spacing: 4) {\n' + title)
+    # The disclosure already indents the links. Keep a single parent icon.
+    for title, symbol in (("Apple ID", "person.crop.circle"), ("Developer Team", "person.2"),
+                          ("Signing Status", "signature"), ("Pairing Status", "link")):
+        links = account_value_row(links, title, symbol, 24)
     links = replace(links, 'V3LocalizedText(V3PairingPresentationPolicy.displayText(statusConnected: status.connected,',
                     'V3LocalizedText(V3PairingPresentationPolicy.displayText(statusConnected: !status.isStale,')
-    links = links.replace(".lineLimit(1)", ".lineLimit(nil).fixedSize(horizontal: false, vertical: true)")
+    links = replace(links, 'if let date = status.certificateExpiration {',
+                    'if !status.isStale, status.activeCertificatePresent, let date = status.certificateExpiration,\n'
+                    '                       date > .distantPast, date < .distantFuture {')
+    expiry = region(links, '                            HStack {\n                                Label("Certificate Expiry",',
+                    '                            }\n                        }\n                    }')
+    links = replace(links, expiry, """                            LCValueRow(Text("Certificate Expiry")) {
+                                let language = V3AppLanguage.resolve(dateLocale.identifier)
+                                Text(verbatim: V3Localization.date(date, date: .numeric, time: .shortened, language: language))
+                                    .accessibilityLabel(Text(verbatim: LCAppValidity.dateText(date, language: language)))
+""")
     links = dedent(links).replace('Section("Status & Identity") {',
                                   '@ViewBuilder private var accountLinks: some View {', 1)
     dashboard = DASHBOARD.read_text(encoding="utf-8")
@@ -553,12 +579,7 @@ def patch_sidestore_sections(shell: str) -> str:
     for title, symbol, inset in (("Saved Apple ID", "person.crop.circle.fill", 20),
                                  ("Apple ID", "person.crop.circle.fill", 16),
                                  ("Team", "person.2.fill", 12), ("Signing", "signature", 12)):
-        label = "V3LocalizedLabel" if title == "Saved Apple ID" else "Label"
-        padding = " " * inset
-        account = replace(account, padding + "HStack {\n" + padding +
-                          f'    {label}("{title}", systemImage: "{symbol}")\n' + padding + '    Spacer()',
-                          padding + f'V3ValueRow(Text("{title}")) {{')
-    account = account.replace('.lineLimit(1)', '.lineLimit(nil).fixedSize(horizontal: false, vertical: true)')
+        account = account_value_row(account, title, symbol, inset)
     # The date and the certificate destination belong to the same row. Only
     # show a date from a current snapshot, never an app's profile expiry here.
     date = region(account, '            if let date = status.certificateExpiration {',
@@ -706,7 +727,7 @@ def patch_settings(settings: str, home: str) -> str:
             + "\n" + hub + "\n" + INTERFACE_COPY.read_text(encoding="utf-8"))
 
 
-REFRESH_SECTIONS = r'''            // LC_REFRESH_DASHBOARD_V5
+REFRESH_SECTIONS = r'''            // LC_REFRESH_DASHBOARD_V6
             Section {
                 lastResult
                 refreshAction

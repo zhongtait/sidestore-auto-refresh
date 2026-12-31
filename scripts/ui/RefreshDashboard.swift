@@ -1,4 +1,4 @@
-// LC_REFRESH_DASHBOARD_V5
+// LC_REFRESH_DASHBOARD_V6
 // Inserted into V3UnifiedShell.swift alongside the original setup policy and account links.
 private extension V3UnifiedTabs {
     // Recovery actions and the Apps URL handler can also request the Sources tab.
@@ -227,7 +227,52 @@ private struct LCHomeValue {
     }
 }
 
-// Settings and Home share the same columns. A long value gets its own line.
+// Measure both columns inside the space left by the list's indentation,
+// icon and disclosure indicator. Never wrap a title to make room for a value.
+struct LCValueRow<Title: View, Value: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: Title
+    let value: Value
+
+    init(_ title: Title, @ViewBuilder value: () -> Value) {
+        self.title = title
+        self.value = value()
+    }
+
+    var body: some View {
+        let detail = value.font(.subheadline).modifier(LCDetailText())
+        Group {
+            if #available(iOS 16, *), !typeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        title.fixedSize()
+                        detail.fixedSize().frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    stacked(detail)
+                }
+            } else {
+                stacked(detail)
+            }
+        }
+        .lineLimit(nil)
+        .multilineTextAlignment(.leading)
+        .foregroundColor(.primary)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func stacked(_ detail: some View) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            title
+            detail
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct LCListRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let title: Text
@@ -244,19 +289,8 @@ struct LCListRow: View {
                     .frame(width: 24).foregroundColor(color).accessibilityHidden(true)
             }
             if let value {
-                let detail = Text(verbatim: value).modifier(LCDetailText())
-                    .accessibilityLabel(Text(verbatim: spokenValue ?? value))
-                if #available(iOS 16, *), !typeSize.isAccessibilitySize {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            title.fixedSize()
-                            Spacer(minLength: 0)
-                            detail.font(.subheadline).fixedSize()
-                        }
-                        stacked(detail)
-                    }
-                } else {
-                    stacked(detail)
+                LCValueRow(title) {
+                    Text(verbatim: value).accessibilityLabel(Text(verbatim: spokenValue ?? value))
                 }
             } else {
                 title.frame(maxWidth: .infinity, alignment: .leading)
@@ -274,14 +308,6 @@ struct LCListRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
-
-    private func stacked(_ detail: some View) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            title
-            detail.font(.subheadline)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
 }
 
 private struct V3HomeView: View {
@@ -298,6 +324,8 @@ private struct V3HomeView: View {
     private let defaults = V3SharedRefreshStore.defaults
     private var refreshState: String { activity.health }
     private var refreshing: Bool { refresh.isBusy || activity.running }
+
+    @State private var accountExpanded = false
 
     // LC_HOME_SETUP_AND_ACCOUNT_LINKS
 
@@ -345,19 +373,21 @@ private struct V3HomeView: View {
                             Label("Reconnect to SideStore", systemImage: "arrow.clockwise")
                         }
                     }
-                    DisclosureGroup {
-                        if let date = status.updatedAt {
-                            let language = V3AppLanguage.resolve(dateLocale.identifier)
-                            Text(verbatim: V3Localization.format("Status last updated %@",
-                                V3Localization.date(date, date: .abbreviated, time: .shortened, language: language),
-                                language: language))
-                                .font(.footnote).modifier(LCDetailText())
-                        }
+                    DisclosureGroup(isExpanded: $accountExpanded) {
                         accountLinks
                     } label: {
                         LCListRow(title: Text("Account and Signing"), icon: "person.crop.circle")
                     }
                     .listRowInsets(rowInsets)
+                } footer: {
+                    if accountExpanded, let date = status.updatedAt {
+                        let language = V3AppLanguage.resolve(dateLocale.identifier)
+                        Text(verbatim: V3Localization.format("Status last updated %@",
+                            language.homeDate(date), language: language))
+                            .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel(Text(verbatim: V3Localization.format("Status last updated %@",
+                                LCAppValidity.dateText(date, language: language), language: language)))
+                    }
                 }
             }
             .listStyle(.insetGrouped)

@@ -177,8 +177,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertNotIn(".minimumScaleFactor", headline)
         self.assertNotIn(".lineLimit(1)", headline)
         row = declaration(shell, "struct LCListRow:")
-        self.assertIn("ViewThatFits(in: .horizontal)", row)
-        self.assertIn("stacked(detail)", row)
+        self.assertIn("LCValueRow(title)", row)
         self.assertIn("spokenValue ?? value", row)
         self.assertIn(".accessibilityElement(children: .combine)", row)
         for owner in (declaration(home, "private func refreshLink("), declaration(home, "private func shortcut("),
@@ -187,6 +186,47 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertNotIn("Divider()", declaration(home, "private var shortcuts:"))
         self.assertIn("status.isStale ? nil : status.installedAppCount", home)
         self.assertIn("if showSources", declaration(home, "private var shortcuts:"))
+
+    def test_expanded_account_uses_one_adaptive_column_pair_and_keeps_destinations(self):
+        dashboard.patch_repository(self.root)
+        shell = self.views()[0]
+        home = declaration(shell, "private struct V3HomeView:")
+        links = declaration(home, "private var accountLinks:")
+        self.assertIn('DisclosureGroup(isExpanded: $accountExpanded)', home)
+        self.assertIn('} footer: {\n                    if accountExpanded, let date = status.updatedAt', home)
+        self.assertNotIn('status.updatedAt', links)
+        self.assertNotIn('Label("', links)
+        self.assertNotIn('Spacer()', links)
+        self.assertEqual(links.count('NavigationLink {'), 5)
+        for title, target in (("Apple ID", "SignIn"), ("Developer Team", "DeveloperServices"),
+                              ("Signing Status", "Certificates"), ("Pairing Status", "Pairing"),
+                              ("Certificate Expiry", "Certificates")):
+            destination = links.split(f'LCValueRow(Text("{title}"))')[0].rsplit('NavigationLink {', 1)[1]
+            self.assertIn(f'V3{target}View().environmentObject(status)', destination)
+        for guard in ('status.activeAccountPresent', 'status.activeTeamPresent', 'V3LocalizedText(status.signing)',
+                      'displayText(statusConnected: !status.isStale', '!status.isStale, status.activeCertificatePresent',
+                      'date > .distantPast, date < .distantFuture', 'date: .numeric, time: .shortened',
+                      'LCAppValidity.dateText(date, language: language)'):
+            self.assertIn(guard, links)
+        self.assertEqual(declaration(shell, 'struct V3AccountSettings:').count('LCValueRow('), 4)
+        row = declaration(shell, 'struct LCValueRow<')
+        for token in ('ViewThatFits(in: .horizontal)', 'stacked(detail)', '!typeSize.isAccessibilitySize',
+                      'alignment: .firstTextBaseline', 'alignment: .trailing', 'minHeight: 44',
+                      '.lineLimit(nil)', '.accessibilityElement(children: .combine)'):
+            self.assertIn(token, row)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "SwiftUI layout requires macOS")
+    def test_status_row_fits_short_values_and_wraps_long_values(self):
+        dashboard.patch_repository(self.root)
+        shell = self.views()[0]
+        source = self.root / 'layout.swift'
+        source.write_text('\n'.join(['import SwiftUI', declaration(shell, 'struct LCDetailText:'),
+                                      declaration(shell, 'struct LCValueRow<'), declaration(shell, 'struct LCListRow:'),
+                                      Path(__file__).with_name('status_layout.swift').read_text(encoding='utf-8')]),
+                          encoding='utf-8')
+        binary = self.root / 'layout'
+        subprocess.run(['swiftc', '-parse-as-library', str(source), '-o', str(binary)], check=True, timeout=90)
+        subprocess.run([str(binary)], check=True, timeout=30)
 
     def test_history_selection_separates_clear_all_and_respects_motion_preferences(self):
         dashboard.patch_repository(self.root)
