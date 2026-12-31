@@ -17,10 +17,10 @@ private extension LCAppListView {
                 V3InstalledAppsSection(apps: sideloaded, searching: !query.isEmpty)
             }
             if scope != .sideloaded {
-                HStack {
+                LCAdaptivePair {
                     LCAppSectionTitle(title: "Guests", count: guestCount)
                         .onTapGesture(count: 3) { Task { await authenticateUser() } }
-                    Spacer(minLength: 8)
+                } trailing: {
                     sortMenu
                 }
                 .padding(.horizontal)

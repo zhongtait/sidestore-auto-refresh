@@ -138,10 +138,60 @@ def patch_shell(shell: str, home: str) -> str:
                     }
 ''')
 
+    shell = patch_detail_rows(shell)
     shell = patch_refresh_controls(shell)
     shell = patch_operation_sheet(shell)
     shell = patch_sidestore_sections(patch_tabs(shell))
     return patch_expiry_labels(patch_certificate_list(patch_source_feedback(shell)))
+
+
+def patch_detail_rows(shell: str) -> str:
+    detail = region(shell, "struct V3SideStoreAppDetail: View {", "struct V3SourcesView: View {")
+    status = region(detail, '                    HStack {\n                        Label("State",',
+                    '                    if let expiration = LCAppValidity.expiration(')
+    shell = replace(shell, status, """                    LCValueRow(Text("State")) {
+                        V3LocalizedText(app.isActive ? "Active" : "Inactive")
+                    }
+                    LCValueRow(Text("Certificate")) {
+                        V3LocalizedText(app.certificateStatus.capitalized)
+                    }
+""")
+    shell = replace(shell, '                            Text(V3Localization.format("Version %@", app.version, language: .resolve(dateLocale.identifier)))\n'
+                    '                                .font(.caption)\n                                .foregroundColor(.secondary)',
+                    """                            if !app.version.isEmpty {
+                                Text(verbatim: V3Localization.format("Version %@", app.version, language: .resolve(dateLocale.identifier)))
+                                    .font(.footnote).modifier(LCDetailText())
+                            }""")
+    shell = replace(shell, """        HStack(alignment: .firstTextBaseline) {
+            V3LocalizedText(label)
+            Spacer(minLength: 12)
+            Text(verbatim: value).foregroundColor(.secondary).multilineTextAlignment(.trailing)
+        }""", """        LCValueRow(V3LocalizedText(label)) { Text(verbatim: value) }""")
+    pairing = region(shell, '                HStack {\n                    Text("Pairing Status")',
+                     '                V3LocalizedText(V3PairingSelectionPresentation.detail(')
+    shell = replace(shell, pairing, """                LCValueRow(Text("Pairing Status")) {
+                    V3LocalizedText(V3PairingPresentationPolicy.displayText(statusConnected: !status.isStale,
+                        pairingStatus: status.pairing))
+                }
+""")
+    start = unique(shell, 'struct V3HealthView: View {')
+    health = shell[start:shell.index('    private func reload() async {', start)]
+    values = '                    HStack {\n                        V3LocalizedText(row.0)\n                        Spacer()\n'
+    suffix = '.foregroundColor(.secondary).multilineTextAlignment(.trailing)'
+    if health.count(values) != 2 or health.count(suffix) != 3:
+        raise ValueError('Review health and certificate value rows')
+    updated = health.replace(values, '                    LCValueRow(V3LocalizedText(row.0)) {\n').replace(suffix, '')
+    updated = replace(updated, '                HStack {\n                    Text("Status")\n                    Spacer()',
+                      '                LCValueRow(Text("Status")) {')
+    shell = replace(shell, health, updated)
+    # Keep destructive and non-destructive commands in separate native List rows.
+    for action, end in (('remoteBusy ? "Working..." : "Sync with Remote"', '            }\n            // V3_REMOTE_IDENTITY_RESET_V1'),
+                        ('busy ? "Saving..." : "Save"', '            } header: {\n                V3LocalizedText("Configuration JSON")')):
+        controls = region(shell, '                HStack {\n                    Button(LocalizedStringKey(' + action + '))', end)
+        buttons = region(controls, '                    Button(LocalizedStringKey(', '                }\n                .font(.caption)')
+        shell = replace(shell, controls, indent(dedent(replace(buttons, '                    Spacer()\n', '')), '                '))
+    server = region(shell, '                            Button("Use This Server") {', '                    .padding(.vertical, 2)\n                }\n                Button(LocalizedStringKey(remoteBusy')
+    return replace(shell, server, replace(server, '.font(.caption)', '.font(.subheadline)\n                            .frame(minHeight: 44)'))
 
 
 def patch_source_feedback(shell: str) -> str:
@@ -168,7 +218,48 @@ def patch_source_feedback(shell: str) -> str:
                     }
                 }
 ''')
-    return replace(shell, sources, updated)
+    updated = replace(updated, '                                    Text(url)\n                                        .lineLimit(1)\n                                        .truncationMode(.middle)',
+                      """                                    Text(verbatim: url)
+                                        .font(.subheadline)
+                                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                                        .multilineTextAlignment(.leading)
+                                        .environment(\\.layoutDirection, .leftToRight)""")
+    updated = replace(updated, """                        status.refreshSources()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }""", """                        status.refreshSources()
+                    } label: {
+                        if status.loading { ProgressView() }
+                        else { Image(systemName: "arrow.clockwise") }
+                    }
+                    .accessibilityLabel(Text("Reload Sources"))""")
+    shell = replace(shell, sources, updated)
+    catalog = region(shell, 'struct V3CatalogView: View {', '    private func installedGuest(for app: V3CatalogApp)')
+    error = region(catalog, '                Section("What happened") {',
+                   '                    if failure?.safeCause == CombinedFailure.SafeCause.catalogSourceUnavailable.rawValue')
+    view = replace(catalog, error, """                Section {
+                    let language = V3AppLanguage.resolve(displayLocale.identifier)
+                    LCProblemCard(title: LCProblemCardText.summary(failure?.whatHappened ?? error, language: language),
+                        failed: true, guidance: failure.map { V3Localization.prose($0.whatToDo, language: language) },
+                        diagnostics: failure?.technical) {}
+                        .listRowInsets(EdgeInsets())
+""")
+    # Only the catalog row changes. Reuse the installed/guest visibility branches verbatim.
+    row = region(view, '                    HStack(spacing: 12) {\n                        Image(systemName: "app.fill")',
+                 '                    .padding(.vertical, 2)\n                }\n            }\n        }\n        .listStyle')
+    badges = region(row, '                        if let installed = status.installedApps.first(', '\n                    }\n')
+    view = replace(view, row, """                    LCAdaptivePair {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: app.name).font(.headline)
+                            let version = app.version.isEmpty || app.version.hasPrefix("v") ? app.version : "v" + app.version
+                            let subtitle = [app.developer, version].filter { !$0.isEmpty }.joined(separator: " · ")
+                            if !subtitle.isEmpty {
+                                Text(verbatim: subtitle).font(.footnote).modifier(LCDetailText())
+                            }
+                        }
+                    } trailing: {
+""" + badges + "\n                    }\n")
+    return replace(shell, catalog, view)
 
 
 def patch_certificate_list(shell: str) -> str:
@@ -875,7 +966,7 @@ def patch_refresh(view: str) -> str:
                         V3LocalizedText(isSelectingHistory ? "Done" : "Select")
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0).frame(height: 0) }
                     if isSelectingHistory {
                         V3LocalizedText("\(selectedHistoryIDs.count) selected").modifier(LCDetailText())
                     } else {

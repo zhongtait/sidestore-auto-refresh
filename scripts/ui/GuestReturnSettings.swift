@@ -103,11 +103,15 @@ private struct LCGuestReturnSettings: View {
                 Text(verbatim: t("Arrow only", "仅箭头", "僅箭頭", "חץ בלבד", "Только стрелка")).tag(1)
                 Text(verbatim: "LC").tag(2)
             } label: { Text(verbatim: t("Button style", "按钮样式", "按鈕樣式", "סגנון", "Стиль кнопки")) }
-            HStack {
+            VStack(alignment: .leading, spacing: 4) {
                 let title = t("Opacity", "不透明度", "不透明度", "אטימות", "Непрозрачность")
-                Text(verbatim: title)
+                let percent = opacity.formatted(.percent.precision(.fractionLength(0)).locale(locale))
+                LCValueRow(Text(verbatim: title)) { Text(verbatim: percent).monospacedDigit() }
+                    .accessibilityHidden(true)
                 Slider(value: $opacity, in: 0.35...1, step: 0.05) { Text(verbatim: title) }
-                Text(verbatim: String(Int((opacity * 100).rounded())) + "%").monospacedDigit().foregroundColor(.secondary)
+                    .labelsHidden()
+                    .accessibilityLabel(Text(verbatim: title))
+                    .accessibilityValue(Text(verbatim: percent))
             }
             Toggle("Use Custom Colors", isOn: $returnCustomColors)
             if returnCustomColors {

@@ -102,10 +102,13 @@ private struct LCRefreshResultIcon: View {
 private extension LCEmbeddedSideStoreRefreshView {
     @ViewBuilder func historyActions<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4, content: content)
+            if #available(iOS 16, *), !typeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16, content: content)
+                    VStack(alignment: .leading, spacing: 4, content: content)
+                }
             } else {
-                HStack(spacing: 16, content: content)
+                VStack(alignment: .leading, spacing: 4, content: content)
             }
         }
         .buttonStyle(.borderless)
@@ -119,8 +122,8 @@ private extension LCEmbeddedSideStoreRefreshView {
         }
         .labelsHidden()
         .accessibilityIdentifier("LC_REFRESH_PAGES")
-        if typeSize.isAccessibilitySize {
-            picker.pickerStyle(.menu)
+        if typeSize >= .xxLarge {
+            picker.pickerStyle(.menu).frame(minHeight: 44)
         } else {
             picker.pickerStyle(.segmented)
                 .listRowInsets(EdgeInsets())

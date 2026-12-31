@@ -229,8 +229,41 @@ private struct LCHomeValue {
 
 // Measure both columns inside the space left by the list's indentation,
 // icon and disclosure indicator. Never wrap a title to make room for a value.
-struct LCValueRow<Title: View, Value: View>: View {
+struct LCAdaptivePair<Leading: View, Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    var alignment: VerticalAlignment = .center
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        Group {
+            if #available(iOS 16, *), !typeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: alignment, spacing: 12) {
+                        leading().fixedSize()
+                        trailing().fixedSize().frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    stacked
+                }
+            } else {
+                stacked
+            }
+        }
+        .lineLimit(nil)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            leading()
+            trailing()
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct LCValueRow<Title: View, Value: View>: View {
     let title: Title
     let value: Value
 
@@ -240,36 +273,16 @@ struct LCValueRow<Title: View, Value: View>: View {
     }
 
     var body: some View {
-        let detail = value.font(.subheadline).modifier(LCDetailText())
-        Group {
-            if #available(iOS 16, *), !typeSize.isAccessibilitySize {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        title.fixedSize()
-                        detail.fixedSize().frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    stacked(detail)
-                }
-            } else {
-                stacked(detail)
-            }
+        LCAdaptivePair(alignment: .firstTextBaseline) {
+            title
+        } trailing: {
+            value.font(.subheadline).modifier(LCDetailText())
         }
-        .lineLimit(nil)
         .multilineTextAlignment(.leading)
         .foregroundColor(.primary)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-    }
-
-    private func stacked(_ detail: some View) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            title
-            detail
-        }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -325,6 +338,7 @@ private struct V3HomeView: View {
     private var refreshState: String { activity.health }
     private var refreshing: Bool { refresh.isBusy || activity.running }
 
+    @Environment(\.dynamicTypeSize) private var homeTypeSize
     @State private var accountExpanded = false
 
     // LC_HOME_SETUP_AND_ACCOUNT_LINKS
@@ -374,7 +388,9 @@ private struct V3HomeView: View {
                         }
                     }
                     DisclosureGroup(isExpanded: $accountExpanded) {
-                        accountLinks
+                        // The native disclosure supplies the first indent. Align the
+                        // child labels with the title, allowing large type the full row.
+                        accountLinks.padding(.leading, homeTypeSize.isAccessibilitySize ? 0 : 16)
                     } label: {
                         LCListRow(title: Text("Account and Signing"), icon: "person.crop.circle")
                     }

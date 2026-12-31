@@ -206,15 +206,11 @@ struct V3RefreshAllButton: View {
             if let route, let selection = route.app {
                 selectedAction(route, selection: selection)
             } else if let installedCount {
-                if !showsBatchAction || typeSize.isAccessibilitySize || language == .russian {
-                    LCAppSectionTitle(title: "Sideloaded", count: installedCount)
-                    if showsBatchAction { compactButton }
+                let heading = LCAppSectionTitle(title: "Sideloaded", count: installedCount)
+                if showsBatchAction {
+                    LCAdaptivePair { heading } trailing: { compactButton }
                 } else {
-                    HStack {
-                        LCAppSectionTitle(title: "Sideloaded", count: installedCount)
-                        Spacer(minLength: 6)
-                        compactButton
-                    }
+                    heading
                 }
             } else if showsBatchAction {
                 if busy {
@@ -354,11 +350,13 @@ struct V3RefreshAllButton: View {
         .accessibilityElement(children: .combine)
         if status.isStale && !busy {
             Button("Reload Status") { status.reload() }.disabled(status.loading)
-        } else if activity.uncertain || busy {
+        } else if busy {
+            buttonLabel.frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityElement(children: .combine)
+        } else if activity.uncertain {
             // The acknowledgment dialog only checks the pending run. It never dispatches.
-            if busy { Text("Refresh All").font(.caption).foregroundColor(.secondary) }
-            Button(action: start) { buttonLabel }
-                .disabled(busy || !status.canRefreshAll)
+            Button(action: start) { buttonLabel.frame(minHeight: 44) }
+                .disabled(!status.canRefreshAll)
         } else if !refresh.isTerminal {
             Button {
                 guard !status.isStale else { status.reload(); return }

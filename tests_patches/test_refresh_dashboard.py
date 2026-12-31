@@ -194,6 +194,7 @@ class RefreshDashboardTests(unittest.TestCase):
         links = declaration(home, "private var accountLinks:")
         self.assertIn('DisclosureGroup(isExpanded: $accountExpanded)', home)
         self.assertIn('} footer: {\n                    if accountExpanded, let date = status.updatedAt', home)
+        self.assertIn('accountLinks.padding(.leading, homeTypeSize.isAccessibilitySize ? 0 : 16)', home)
         self.assertNotIn('status.updatedAt', links)
         self.assertNotIn('Label("', links)
         self.assertNotIn('Spacer()', links)
@@ -209,8 +210,8 @@ class RefreshDashboardTests(unittest.TestCase):
                       'LCAppValidity.dateText(date, language: language)'):
             self.assertIn(guard, links)
         self.assertEqual(declaration(shell, 'struct V3AccountSettings:').count('LCValueRow('), 4)
-        row = declaration(shell, 'struct LCValueRow<')
-        for token in ('ViewThatFits(in: .horizontal)', 'stacked(detail)', '!typeSize.isAccessibilitySize',
+        row = declaration(shell, 'struct LCValueRow<') + declaration(shell, 'struct LCAdaptivePair<')
+        for token in ('ViewThatFits(in: .horizontal)', 'VStack(alignment: .leading', '!typeSize.isAccessibilitySize',
                       'alignment: .firstTextBaseline', 'alignment: .trailing', 'minHeight: 44',
                       '.lineLimit(nil)', '.accessibilityElement(children: .combine)'):
             self.assertIn(token, row)
@@ -221,6 +222,7 @@ class RefreshDashboardTests(unittest.TestCase):
         shell = self.views()[0]
         source = self.root / 'layout.swift'
         source.write_text('\n'.join(['import SwiftUI', declaration(shell, 'struct LCDetailText:'),
+                                      declaration(shell, 'struct LCAdaptivePair<'),
                                       declaration(shell, 'struct LCValueRow<'), declaration(shell, 'struct LCListRow:'),
                                       Path(__file__).with_name('status_layout.swift').read_text(encoding='utf-8')]),
                           encoding='utf-8')
@@ -241,6 +243,8 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn('action: deleteSelectedHistory', section)
         self.assertIn('.disabled(selectedHistoryIDs.isEmpty)', section)
         self.assertIn('typeSize.isAccessibilitySize', declaration(manager, 'func historyActions<'))
+        self.assertIn('ViewThatFits(in: .horizontal)', declaration(manager, 'func historyActions<'))
+        self.assertIn('if typeSize >= .xxLarge', declaration(manager, 'var pagePicker:'))
         content = declaration(manager, 'private func historyContent(')
         self.assertIn('LiveContainerRefreshHistoryPresentation.title(', content)
         self.assertEqual(content.count('.font(.subheadline).modifier(LCDetailText())'), 2)
@@ -261,6 +265,52 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertNotIn('UIPasteboard', error)
         self.assertNotIn('DisclosureGroup(', error)
 
+    def test_secondary_pages_adapt_without_changing_actions_or_presenting_a_batch(self):
+        before = self.views()[0]
+        dashboard.patch_repository(self.root)
+        shell, _, settings, apps = self.views()
+        detail = declaration(shell, 'struct V3SideStoreAppDetail:')
+        self.assertIn('LCValueRow(Text("State"))', detail)
+        self.assertIn('LCValueRow(Text("Certificate"))', detail)
+        self.assertIn('if !app.version.isEmpty', detail)
+        self.assertIn('LCValueRow(V3LocalizedText(label))', declaration(shell, 'private func capacityRow('))
+        self.assertEqual(declaration(shell, 'struct V3HealthView:').count('LCValueRow('), 3)
+        self.assertIn('displayText(statusConnected: !status.isStale', declaration(shell, 'struct V3PairingView:'))
+        self.assertIn('LCAdaptivePair {', declaration(apps, 'var library:'))
+        selected = declaration(shell, 'private func selectedAction(')
+        busy = declaration(selected, 'else if busy {')
+        self.assertIn('buttonLabel', busy)
+        self.assertNotIn('Button(', busy)
+        self.assertNotIn('Text("Refresh All")', selected)
+        self.assertIn('refresh.startSelected(target.identifier, status: status)', selected)
+        self.assertIn('.accessibilityValue(Text(verbatim: percent))', declaration(settings, 'struct LCGuestReturnSettings:'))
+        for name, key, lock in [('Anisette', 'anisetteReset', 'remoteBusy'), ('SideSign', 'sidesignReset', 'busy')]:
+            section = declaration(shell, f'struct V3{name}View:')
+            reset = f'Button("Reset to Defaults", role: .destructive) {{ Task {{ await remote("{key}") }} }}'
+            self.assertIn(reset, before)
+            self.assertIn('\n                ' + reset + f'\n                    .disabled({lock})', section)
+            self.assertEqual(section.count(reset), 1)
+
+    def test_catalog_layout_preserves_visibility_and_retry_policy(self):
+        original = declaration(self.views()[0], 'struct V3CatalogView:')
+        dashboard.patch_repository(self.root)
+        shell = self.views()[0]
+        source = declaration(shell, 'struct V3SourcesView:')
+        self.assertIn('.accessibilityLabel(Text("Reload Sources"))', source)
+        self.assertIn('Text(verbatim: url)', source)
+        self.assertNotIn('.truncationMode(.middle)', source)
+        catalog = declaration(shell, 'struct V3CatalogView:')
+        for marker in ('private func installedGuest(', 'private func guestHasUpdate(', 'private func load()',
+                       'switch V3CatalogRetryPresentationPolicy.action('):
+            self.assertIn(declaration(original, marker), catalog)
+        self.assertIn('diagnostics: failure?.technical', catalog)
+        self.assertNotIn('UIPasteboard.general', catalog)
+        self.assertIn('LCAdaptivePair {', catalog)
+        self.assertIn('[app.developer, version].filter { !$0.isEmpty }', catalog)
+        self.assertIn('if let installed = status.installedApps.first(', catalog)
+        self.assertIn('else if guestHasUpdate(app)', catalog)
+        self.assertIn('else if installedGuest(for: app) != nil', catalog)
+
     def test_verified_feedback_is_separate_from_warnings_and_preserves_details(self):
         dashboard.patch_repository(self.root)
         shell = self.views()[0]
@@ -268,7 +318,7 @@ class RefreshDashboardTests(unittest.TestCase):
         feedback = declaration(button, "private var feedback:")
         verified = declaration(feedback, "if refresh.showsVerifiedSuccess && !activity.uncertain {")
         self.assertIn("} else if showsBatchAction {", button)
-        self.assertIn("if showsBatchAction { compactButton }", button)
+        self.assertIn("LCAdaptivePair { heading } trailing: { compactButton }", button)
         self.assertIn("UIAccessibility.post(notification: .announcement", shell)
         self.assertIn('Image(systemName: "checkmark.circle.fill").foregroundColor(.green)', verified)
         self.assertIn('language.ui("Refresh verified")', verified)

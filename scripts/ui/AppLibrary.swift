@@ -49,7 +49,7 @@ struct LCAppSectionTitle: View {
             V3LocalizedText(title).font(.title3.bold())
                 .fixedSize(horizontal: false, vertical: true)
             Text(verbatim: String(count))
-                .font(.headline.monospacedDigit()).foregroundColor(.secondary)
+                .font(.headline.monospacedDigit()).modifier(LCDetailText()).fixedSize()
         }
         .frame(minHeight: 44)
         .contentShape(Rectangle())
@@ -160,7 +160,7 @@ struct LCAppExpiryInfo: View {
                     }
                     .foregroundColor(.primary).font(.body.weight(.medium).monospacedDigit())
                     Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language)))
-                        .modifier(LCDetailText())
+                        .font(.subheadline).modifier(LCDetailText())
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
