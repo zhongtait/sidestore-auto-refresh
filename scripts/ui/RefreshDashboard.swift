@@ -1,4 +1,4 @@
-// LC_REFRESH_DASHBOARD_V3
+// LC_REFRESH_DASHBOARD_V4
 // Inserted into V3UnifiedShell.swift alongside the original setup policy and account links.
 private extension V3UnifiedTabs {
     // Recovery actions and the Apps URL handler can also request the Sources tab.
@@ -123,7 +123,6 @@ private struct LCAppExpiry {
 
 private struct LCExpiryHeadline: View {
     @Environment(\.locale) private var locale
-    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var status: V3SideStoreStatusStore
     let placeholder: String
 
@@ -132,49 +131,51 @@ private struct LCExpiryHeadline: View {
             if !status.isStale, let expiry = LCAppExpiry.earliest(in: status.installedApps) {
                 let language = V3AppLanguage.resolve(locale.identifier)
                 let validity = LCAppValidity(expiration: expiry.date, now: max(context.date, Date()))
-                let tint: Color = validity == .expired ? .red : (validity.urgent ? .orange : .accentColor)
-                let summary = VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: language.nextExpiryTitle).font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    heading(validity)
                     Text(verbatim: validity.title(language))
-                        .font(.system(.title, design: .rounded).bold())
-                        .foregroundColor(validity.urgent ? tint : .primary)
-                    Text(verbatim: expiry.name).font(.headline).lineLimit(2)
-                    Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiry.date, language: language)))
+                        .font(.system(.largeTitle, design: .rounded).bold().monospacedDigit())
+                    let name = Text(verbatim: expiry.name).font(.headline)
+                    let date = Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiry.date, language: language)))
                         .font(.subheadline).foregroundColor(.secondary)
+                    if #available(iOS 16, *) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                name.fixedSize()
+                                Spacer(minLength: 0)
+                                date.fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 3) { name; date }
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 3) { name; date }
+                    }
                 }
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
-                if #available(iOS 16, *), typeSize < .xLarge {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            summary
-                            Spacer(minLength: 0)
-                            Image(systemName: validity.urgent ? "exclamationmark.triangle.fill" : "calendar.badge.clock")
-                                .font(.largeTitle)
-                                .foregroundColor(tint)
-                                .frame(width: 68, height: 68)
-                                .background(Circle().fill(tint.opacity(0.12)))
-                                .overlay(Circle().stroke(tint.opacity(0.2)).padding(-5))
-                                .padding(6)
-                                .accessibilityHidden(true)
-                        }
-                        summary
-                    }
-                } else {
-                    summary
-                }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label {
-                        Text(verbatim: V3AppLanguage.resolve(locale.identifier).nextExpiryTitle)
-                    } icon: { Image(systemName: "calendar.badge.clock") }
-                        .font(.subheadline).foregroundColor(.secondary)
+                    heading(.unknown)
                     Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui(placeholder)).font(.title3.weight(.semibold))
                 }
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    private func heading(_ validity: LCAppValidity) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: validity.urgent ? "exclamationmark.triangle.fill" : "calendar.badge.clock")
+                .foregroundColor(validity == .expired ? .red : (validity.urgent ? .orange : .secondary))
+                .accessibilityHidden(true)
+            Text(verbatim: V3AppLanguage.resolve(locale.identifier).nextExpiryTitle)
+                .foregroundColor(.secondary)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward").font(.caption.bold())
+                .foregroundColor(.secondary).accessibilityHidden(true)
+        }
+        .font(.subheadline.weight(.medium))
     }
 }
 
@@ -202,8 +203,8 @@ private struct V3HomeView: View {
                 if let diagnosis = status.startupDiagnosis, status.error == nil {
                     V3StartupDiagnosisCard(diagnosis: diagnosis)
                 }
+                Section { overview }
                 Section {
-                    overview
                     refreshLinks
                     if !refreshing && !refresh.isTerminal && !activity.uncertain && !status.refreshPrerequisite.blocksRefresh {
                         if !lastError.isEmpty {
@@ -269,7 +270,7 @@ private struct V3HomeView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { status.reload() } label: {
                         if status.loading { ProgressView() }
-                        else { Image(systemName: "arrow.triangle.2.circlepath") }
+                        else { Text("Reload Status") }
                     }
                     .accessibilityLabel(Text(LocalizedStringKey(status.loading ? "Reloading Status..." : "Reload Status")))
                     .accessibilityHint("Reloads the latest SideStore connection and account status. This does not refresh installed apps.")
@@ -284,26 +285,24 @@ private struct V3HomeView: View {
     }
 
     private var overview: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 16) {
             Button { openApps(.sideloaded) } label: {
                 LCExpiryHeadline(placeholder: expiryPlaceholder)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint(Text("Sideloaded"))
             V3RefreshAllButton()
                 .buttonStyle(.borderless)
         }
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("LC_HOME_REFRESH_OVERVIEW")
-        .listRowBackground(LinearGradient(colors: [.accentColor.opacity(0.12), .teal.opacity(0.04), .clear],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-            .background(Color(uiColor: .secondarySystemGroupedBackground)))
     }
 
     @ViewBuilder private var refreshLinks: some View {
-        refreshLink("Schedule", icon: "calendar", page: .schedule) {
+        refreshLink("Schedule", icon: "clock", page: .schedule) {
             TimelineView(.everyMinute) { _ in Text(verbatim: scheduleSummary) }
         }
         refreshLink("History", icon: "clock.arrow.circlepath", page: .history) {
@@ -327,6 +326,7 @@ private struct V3HomeView: View {
                     .foregroundColor(.secondary).accessibilityHidden(true)
             }
             .frame(minHeight: 44).contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
     }
@@ -348,8 +348,9 @@ private struct V3HomeView: View {
             defaults.bool(forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty") {
             return language.ui("Automatic refresh needs checking")
         }
-        return language.scheduleDescription(frequency,
+        let schedule = language.scheduleDescription(frequency,
             deadline: defaults.object(forKey: "liveContainerAutoRefreshTargetDeadline") as? Date)
+        return language.ui("Automatic Refresh") + " · " + schedule
     }
 
     private func setupButton(_ step: V3SetupOutstandingItem) -> some View {

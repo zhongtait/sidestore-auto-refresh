@@ -131,6 +131,13 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("V3AppActions(app: app, openRefresh: { showRefresh = true })", shell)
         self.assertIn("page: .history", home)
         self.assertIn("page: .schedule", home)
+        self.assertIn('else { Text("Reload Status") }', home)
+        self.assertIn('Section { overview }', home)
+        self.assertNotIn("LinearGradient", home)
+        headline = declaration(shell, "private struct LCExpiryHeadline:")
+        self.assertIn("ViewThatFits(in: .horizontal)", headline)
+        self.assertIn(".monospacedDigit()", headline)
+        self.assertNotIn(".lineLimit(2)", headline)
         self.assertIn("if route.page == .history", manager)
         menu = declaration(manager, "private struct LCRefreshAppMenu:")
         self.assertIn("if status.isStale", menu)
@@ -153,14 +160,17 @@ class RefreshDashboardTests(unittest.TestCase):
         shell = self.views()[0]
         button = declaration(shell, "struct V3RefreshAllButton:")
         feedback = declaration(button, "private var feedback:")
-        verified = declaration(feedback, "if refresh.showsVerifiedSuccess {")
+        verified = declaration(feedback, "if refresh.showsVerifiedSuccess && !activity.uncertain {")
+        self.assertIn("} else if showsBatchAction {", button)
+        self.assertIn("if showsBatchAction { compactButton }", button)
+        self.assertIn("UIAccessibility.post(notification: .announcement", shell)
         self.assertIn('Image(systemName: "checkmark.circle.fill").foregroundColor(.green)', verified)
         self.assertIn('language.ui("Refresh verified")', verified)
         self.assertIn("V3RefreshResultText.spokenCounts", verified)
         self.assertIn("verifiedDetails = refresh.verifiedDetails()", verified)
         self.assertNotIn("LCProblemCard", verified)
-        self.assertIn(verified + " else if refresh.isTerminal {", feedback)
-        warning = declaration(feedback, "else if refresh.isTerminal {")
+        self.assertIn(verified + " else if refresh.isTerminal && !refresh.showsVerifiedSuccess {", feedback)
+        warning = declaration(feedback, "else if refresh.isTerminal && !refresh.showsVerifiedSuccess {")
         self.assertIn("LCProblemCard(", warning)
         self.assertIn("refresh.acknowledge()", warning)
         self.assertIn("recoveryActions", warning)
@@ -174,7 +184,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("displayName.isEmpty ? row.bundleID : displayName", row)
         self.assertIn(r"name=\(row.name) outcome=\(row.outcome)", declaration(shell, "private func renderAttempt("))
 
-        # The previous v6.0.2 patch had all the same dashboard markers but no success branch.
+        # A partial application must never count as a successful patch.
         (self.root / dashboard.SHELL).write_text(shell.replace(verified + " else ", ""), encoding="utf-8")
         before = self.views()
         with self.assertRaisesRegex(ValueError, "Partial or outdated"):
@@ -599,6 +609,7 @@ enum V3SharedRefreshStore { static var isAvailable = true }
             for (frequency, key) in [("daily", "Daily"), ("weekly", "Weekly"), ("interval", "Every six hours")] {
                 screen.frequency = frequency
                 let text = screen.scheduleSummary
+                precondition(text.contains(V3Localization.string("Automatic Refresh", language: language)))
                 precondition(text.contains(V3Localization.string(key, language: language)))
                 precondition(text.contains(V3Localization.date(future, date: .abbreviated,
                     time: .shortened, language: language)), "Missing schedule translation: \(text)")
@@ -612,7 +623,7 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         precondition(screen.scheduleSummary == "Automatic refresh needs checking")
         defaults.set(false, forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty")
         defaults.set(past, forKey: "liveContainerAutoRefreshTargetDeadline")
-        precondition(screen.scheduleSummary == "Every six hours")
+        precondition(screen.scheduleSummary == "Automatic Refresh · Every six hours")
         screen.enabled = false
         precondition(screen.scheduleSummary == "Scheduled refresh disabled")
         V3SharedRefreshStore.isAvailable = false

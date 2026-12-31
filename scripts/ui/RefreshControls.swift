@@ -81,6 +81,12 @@ final class LCManualRefresh: ObservableObject {
         attempt.phase == .completed && skipped == 0 && attempt.counts?.isFullyVerified != false
     }
 
+    // The result occupies the action's space. A pending device check still
+    // needs the review button even when a previous attempt has failed.
+    func showsBatchAction(running: Bool, uncertain: Bool, blocked: Bool) -> Bool {
+        isBusy || running || (!blocked && (uncertain || !isTerminal))
+    }
+
     // The sheet keeps its own result after the button returns to idle.
     struct VerifiedDetails: Identifiable {
         let id: String
@@ -132,6 +138,13 @@ final class LCManualRefresh: ObservableObject {
 
     private func dismissVerifiedSuccessLater() {
         guard showsVerifiedSuccess else { return }
+        #if os(iOS)
+        if UIAccessibility.isVoiceOverRunning {
+            let result = attempt.counts.map { V3RefreshResultText.spokenCounts($0, language: .selected) }
+                ?? V3AppLanguage.selected.ui("Refresh verified")
+            UIAccessibility.post(notification: .announcement, argument: result)
+        }
+        #endif
         let request = requestID, run = runID
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -165,6 +178,10 @@ struct V3RefreshAllButton: View {
     private var language: V3AppLanguage { .resolve(locale.identifier) }
     private var busy: Bool { refresh.isBusy || activity.running }
     private var progress: String? { refresh.progressTitle(activity) }
+    private var showsBatchAction: Bool {
+        refresh.showsBatchAction(running: activity.running, uncertain: activity.uncertain,
+                                 blocked: status.refreshPrerequisite.blocksRefresh)
+    }
     private var canStart: Bool {
         route?.app == nil && !busy && (!refresh.isTerminal || activity.uncertain) && status.canRefreshAll
     }
@@ -174,9 +191,9 @@ struct V3RefreshAllButton: View {
             if let route, let selection = route.app {
                 selectedAction(route, selection: selection)
             } else if let installedCount {
-                if typeSize.isAccessibilitySize || language == .russian {
+                if !showsBatchAction || typeSize.isAccessibilitySize || language == .russian {
                     LCAppSectionTitle(title: "Sideloaded", count: installedCount)
-                    compactButton
+                    if showsBatchAction { compactButton }
                 } else {
                     HStack {
                         LCAppSectionTitle(title: "Sideloaded", count: installedCount)
@@ -184,12 +201,13 @@ struct V3RefreshAllButton: View {
                         compactButton
                     }
                 }
-            } else {
+            } else if showsBatchAction {
                 Button(action: start) {
                     buttonLabel.font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .frame(maxWidth: .infinity, minHeight: 32)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .disabled(!canStart)
             }
             if let steps = refresh.steps, refresh.isBusy, !refresh.attempt.monitorExpired {
@@ -200,16 +218,15 @@ struct V3RefreshAllButton: View {
             if refresh.attempt.monitorExpired && !refresh.attempt.isTerminal {
                 V3LocalizedText("The monitoring window ended before a confirmed result. The refresh may still be running; nothing is confirmed.")
                     .font(.footnote).foregroundColor(.orange)
-                HStack {
-                    Button("Check Again") { refresh.checkAgain() }.font(.caption)
-                    Button("Stop Waiting") { refresh.acknowledge() }.font(.caption)
-                }
+                Button { refresh.checkAgain() } label: { Text("Check Again").frame(minHeight: 44) }
+                Button { refresh.acknowledge() } label: { Text("Stop Waiting").frame(minHeight: 44) }
             }
             if refresh.isBusy {
                 Button(role: .destructive) { refresh.requestCancellation() } label: {
-                    Text(refresh.cancellationRequested ? "Cancellation Requested" : "Cancel Refresh")
+                    Text(LocalizedStringKey(refresh.cancellationRequested ? "Cancellation Requested" : "Cancel Refresh"))
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .font(.caption).disabled(refresh.cancellationRequested)
+                .font(.subheadline).disabled(refresh.cancellationRequested)
             }
             if activity.health == "HOST_REFRESH_AWAITING_RELAUNCH" && !refresh.isTerminal {
                 Label {
@@ -310,7 +327,7 @@ struct V3RefreshAllButton: View {
             if busy { Text("Refresh All").font(.caption).foregroundColor(.secondary) }
             Button(action: start) { buttonLabel }
                 .disabled(busy || !status.canRefreshAll)
-        } else {
+        } else if !refresh.isTerminal {
             Button {
                 guard !status.isStale else { status.reload(); return }
                 guard let target = route.selectedApp(in: status.installedApps),
@@ -318,10 +335,11 @@ struct V3RefreshAllButton: View {
                 refresh.startSelected(target.identifier, status: status)
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
-                    .font(.headline).frame(maxWidth: .infinity, minHeight: 30)
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 32)
             }
             .accessibilityLabel(Text(verbatim: V3Localization.format("Refresh %@", app.name, language: language)))
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(current?.isActive != true || !status.canRefreshSelectedApp ||
                       !activity.canSelectApp || refresh.attempt.phase != .idle)
         }
@@ -356,29 +374,30 @@ struct V3RefreshAllButton: View {
         if !uncertaintyNotice.isEmpty {
             Text(verbatim: LCProblemCardText.summary(uncertaintyNotice, language: language)).font(.footnote).foregroundColor(.orange)
         }
-        if refresh.showsVerifiedSuccess {
+        if refresh.showsVerifiedSuccess && !activity.uncertain {
             Button {
                 verifiedDetails = refresh.verifiedDetails()
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-                    Text(verbatim: language.ui("Refresh verified"))
-                        .font(.subheadline.weight(.semibold)).foregroundColor(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let counts = refresh.attempt.counts {
-                        Text(verbatim: "\(counts.verified)/\(counts.expected)")
-                            .font(.subheadline.monospacedDigit()).foregroundColor(.secondary).fixedSize()
-                    }
-                    Image(systemName: "info.circle")
+                    let count = refresh.attempt.counts.map { " \($0.verified)/\($0.expected)" } ?? ""
+                    Text(verbatim: language.ui("Refresh verified") + count)
+                        .font(.headline.monospacedDigit()).foregroundColor(.primary)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "info.circle").foregroundColor(.accentColor)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.green.opacity(0.12)))
                 .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("LC_REFRESH_VERIFIED_DETAILS")
             .accessibilityLabel(Text(verbatim: refresh.attempt.counts.map {
                 V3RefreshResultText.spokenCounts($0, language: language)
             } ?? language.ui("Refresh verified")))
             .accessibilityHint(Text("Preview Diagnostics"))
-        } else if refresh.isTerminal {
+        } else if refresh.isTerminal && !refresh.showsVerifiedSuccess {
             LCProblemCard(title: refresh.skipped > 0 ? language.skippedRefresh(refresh.skipped) :
                     LCProblemCardText.summary(refresh.message, language: language),
                 guidance: refresh.connectionProblem == nil ? refresh.terminalFailure.map {

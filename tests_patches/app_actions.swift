@@ -105,6 +105,8 @@ struct AppActions {
         }
 
         let status = V3SideStoreStatusStore(), refresh = LCManualRefresh()
+        precondition(refresh.showsBatchAction(running: false, uncertain: false, blocked: false))
+        precondition(!refresh.showsBatchAction(running: false, uncertain: false, blocked: true))
         let store = V3SharedRefreshStore.defaults
         defer { store.removePersistentDomain(forName: V3SharedRefreshStore.name) }
         status.installedApps = apps
@@ -149,6 +151,8 @@ struct AppActions {
         store.set([run: record], forKey: "liveContainerAutoRefreshRunLedger")
         for _ in 0..<40 where !refresh.isTerminal { try? await Task.sleep(nanoseconds: 50_000_000) }
         precondition(refresh.attempt.phase == .failed && !refresh.canRetry, "An unverified completion is not a success or a safe retry")
+        precondition(!refresh.showsBatchAction(running: false, uncertain: false, blocked: false))
+        precondition(refresh.showsBatchAction(running: false, uncertain: true, blocked: false))
         precondition(!refresh.showsVerifiedSuccess)
         refresh.acknowledge()
 
@@ -217,6 +221,8 @@ struct AppActions {
         let started = Date()
         await complete(success)
         precondition(success.showsVerifiedSuccess && success.attempt.counts?.isFullyVerified == true)
+        precondition(!success.showsBatchAction(running: false, uncertain: false, blocked: false))
+        precondition(success.showsBatchAction(running: true, uncertain: false, blocked: false))
         let snapshot = success.verifiedDetails()!
         precondition(snapshot.id == success.attempt.requestID && snapshot.targets == success.attempt.targets)
         let result = success.attempt.targets[0], diagnostics = success.diagnostics
@@ -231,6 +237,7 @@ struct AppActions {
         let posted = requests.count
         for _ in 0..<120 where success.isTerminal { try? await Task.sleep(nanoseconds: 50_000_000) }
         precondition(success.attempt.phase == .idle && success.diagnostics.isEmpty && !success.showsVerifiedSuccess)
+        precondition(success.showsBatchAction(running: false, uncertain: false, blocked: false))
         precondition(Date().timeIntervalSince(started) >= 2.5, "The verified result must be readable before it closes")
         precondition(success.verifiedDetails() == nil && snapshot.targets == [result])
         precondition(snapshot.diagnostics.hasSuffix(diagnostics) && snapshot.diagnostics.contains("builder_commit="))

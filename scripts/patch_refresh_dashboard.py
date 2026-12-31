@@ -12,7 +12,7 @@ import sys
 from textwrap import dedent, indent
 
 
-MARKER = "LC_REFRESH_DASHBOARD_V3"
+MARKER = "LC_REFRESH_DASHBOARD_V4"
 VIEWS = Path("LiveContainerSwiftUI/Views")
 SHARED = VIEWS.parent / "Utilities/Shared.swift"
 MULTITASK = Path("MultitaskSupport/AppSceneViewController.m")
@@ -576,7 +576,7 @@ def patch_settings(settings: str, home: str) -> str:
             + "\n" + hub + "\n" + INTERFACE_COPY.read_text(encoding="utf-8"))
 
 
-REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V3
+REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V4
             Section {
                 lastResult
                 refreshAction
@@ -729,7 +729,7 @@ def patch_repository(target_dir: Path) -> bool:
                for path in (SHELL, REFRESH, SETTINGS, APP_LIST, MULTITASK)}
     if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
         if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V3" in sources[SETTINGS]
-                and "if refresh.showsVerifiedSuccess {" in sources[SHELL]):
+                and "if refresh.showsVerifiedSuccess && !activity.uncertain {" in sources[SHELL]):
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")
 
