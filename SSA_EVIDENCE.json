@@ -2355,6 +2355,20 @@
     ],
     "scope": "Includes a macOS SwiftUI measurement test for short, long, accessibility and right-to-left status rows. Native iOS disclosure layout, interaction, VoiceOver and device refresh remain unverified."
   },
+  "fork_ui_602_expiry": {
+    "task": "FORK-UI-602-EXPIRY",
+    "branch": "rebase/upstream-v6.0.2",
+    "source_commit": "4765eca4920f72b7aa91baca5c514d096b3fc08f",
+    "livecontainer_commit": "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34",
+    "state": "TEST_VERIFIED",
+    "local_checks": [
+      {"command": "python3 -B -m unittest discover -s tests_patches -p 'test_*.py' -v", "passed": 122, "skipped": 0},
+      {"command": "python3 -B ci/contracts/integrity/verify.py", "reviewed_files": 255},
+      {"command": "python3 -B -m unittest discover -s tests/ci/integrity -p 'test_*.py'", "passed": 11, "skipped": 0},
+      {"command": "python3 -B -m unittest tests.test_documentation tests.test_repository", "passed": 17, "skipped": 0}
+    ],
+    "scope": "Includes compact countdown text, the 48-hour boundary, button contrast and rejection of old card patches. The nine patches composed against the pinned source and the resulting Swift files parsed. Local SwiftUI previews use sample data. The iOS layout, VoiceOver and device refresh remain unverified."
+  },
   "limitations": [
     "Native builds and the experimental IPA are produced by GitHub CI, not on this Windows host; the final-head run 48185026974 succeeded and its IPA was validated.",
     "Windows-only suite failures are host limitations, not product regressions.",

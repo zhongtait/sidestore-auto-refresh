@@ -1196,3 +1196,16 @@ Local checks are under `fork_ui_602_rows` in SSA_EVIDENCE.json. On iOS, expand t
 check each destination, verify long values at larger text sizes and check VoiceOver reading
 order. Confirm that the selected-app screen shows only progress during a refresh. Keep main
 unchanged until the owner accepts the test build.
+
+## Sideloaded expiry cards on the v6.0.2 test branch
+
+FORK-UI-602-EXPIRY reached `TEST_VERIFIED`. The grouped list hid exact expiry dates and
+separated the countdown from its refresh icon. Individual cards now show the local expiry
+below the version and keep the icon inside the countdown button. Narrow cards try a shorter
+time format before moving the button below the details. Inactive and stale entries hide the
+date. The app selection and host confirmation rules are unchanged.
+
+Local checks are under `fork_ui_602_expiry` in SSA_EVIDENCE.json. On iOS, check the 48-hour
+warning, expired state, longer names and larger text in light and dark mode. Verify that
+VoiceOver reads the full time and that tapping the host with other active apps still asks
+for confirmation. Keep main unchanged until the owner accepts the test build.
