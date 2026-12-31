@@ -69,9 +69,10 @@ private struct LCRefreshAppMenu: View {
 private enum LCRefreshResultStyle {
     case verified, failure, attention, event
 
-    init(_ result: String?) {
+    init(_ result: String?, skipped: Int = 0) {
         switch result {
-        case "verified", "profileOnlyRenewed", "hostProfileAdvanced": self = .verified
+        case "verified", "renewed", "profileOnlyRenewed", "hostProfileAdvanced":
+            self = skipped > 0 ? .attention : .verified
         case "failed", "failure", "host_refresh_failed", "guest_signature_invalid",
              "configuration_failed", "expired", "bgprocessing_submit_failed", "bgapprefresh_submit_failed":
             self = .failure
@@ -104,12 +105,12 @@ private enum LCRefreshResultStyle {
 
 private struct LCRefreshResultIcon: View {
     let result: String?
+    var skipped = 0
     var body: some View {
-        let style = LCRefreshResultStyle(result)
+        let style = LCRefreshResultStyle(result, skipped: skipped)
         Image(systemName: style.icon)
+            .font(.title3)
             .foregroundColor(style.color)
-            .frame(width: 32, height: 32)
-            .background(Circle().fill(style.color.opacity(0.12)))
             .accessibilityHidden(true)
     }
 }
@@ -133,18 +134,21 @@ private extension LCEmbeddedSideStoreRefreshView {
 
     @ViewBuilder var lastResult: some View {
         if !activity.running && !sharedStoreUnavailable && route.app == nil,
-           let result = defaults.string(forKey: "liveContainerAutoRefreshLastResult") {
+           let entry = history.first?.values, let result = entry["result"],
+           result == defaults.string(forKey: "liveContainerAutoRefreshLastResult"),
+           let date = defaults.object(forKey: "liveContainerAutoRefreshLastDate") as? Date,
+           entry["date"] == ISO8601DateFormatter().string(from: date) {
+            // A deleted record must not borrow the skip count of a different run.
+            let skipped = LCProblemCardText.skippedCount(entry)
             HStack(spacing: 12) {
-                LCRefreshResultIcon(result: result)
+                LCRefreshResultIcon(result: result, skipped: skipped)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: language.ui("Last result")).font(.caption).foregroundColor(.secondary)
-                    Text(verbatim: language.ui(LiveContainerRefreshHistoryPresentation.resultKey(result)))
-                        .font(.headline)
-                    if let date = defaults.object(forKey: "liveContainerAutoRefreshLastDate") as? Date {
-                        let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
-                        Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
-                            .font(.subheadline).foregroundColor(.secondary)
-                    }
+                    Text(verbatim: skipped > 0 ? language.skippedRefresh(skipped) :
+                        language.ui(LiveContainerRefreshHistoryPresentation.resultKey(result))).font(.headline)
+                    let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
+                    Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
+                        .font(.subheadline).foregroundColor(.secondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }

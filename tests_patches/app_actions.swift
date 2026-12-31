@@ -207,10 +207,11 @@ struct AppActions {
         await complete(partial, skipped: 1, name: "Original name")
         precondition(partial.attempt.counts?.isFullyVerified == true && partial.skipped == 1 && !partial.showsVerifiedSuccess,
                      "Skipped apps may be absent from the bounded target rows")
-        precondition(partial.verifiedDetails() == nil && partial.attempt.targets[0].displayName(in: apps) == "Original name")
+        precondition(partial.resultDetails()?.verified == false && partial.resultDetails()?.skipped == 1)
+        precondition(partial.attempt.targets[0].displayName(in: apps) == "Original name")
         let inconsistent = LCManualRefresh()
         await complete(inconsistent, renewal: "unchanged")
-        precondition(!inconsistent.showsVerifiedSuccess && inconsistent.verifiedDetails() == nil)
+        precondition(!inconsistent.showsVerifiedSuccess && inconsistent.resultDetails()?.verified == false)
 
         // An old timer cannot dismiss a later verified request in the same presenter.
         let replaced = LCManualRefresh()
@@ -223,7 +224,8 @@ struct AppActions {
         precondition(success.showsVerifiedSuccess && success.attempt.counts?.isFullyVerified == true)
         precondition(!success.showsBatchAction(running: false, uncertain: false, blocked: false))
         precondition(success.showsBatchAction(running: true, uncertain: false, blocked: false))
-        let snapshot = success.verifiedDetails()!
+        let snapshot = success.resultDetails()!
+        precondition(snapshot.verified && snapshot.skipped == 0 && snapshot.counts == success.attempt.counts)
         precondition(snapshot.id == success.attempt.requestID && snapshot.targets == success.attempt.targets)
         let result = success.attempt.targets[0], diagnostics = success.diagnostics
         precondition(result.name.isEmpty && result.displayName(in: apps) == host.name)
@@ -239,7 +241,7 @@ struct AppActions {
         precondition(success.attempt.phase == .idle && success.diagnostics.isEmpty && !success.showsVerifiedSuccess)
         precondition(success.showsBatchAction(running: false, uncertain: false, blocked: false))
         precondition(Date().timeIntervalSince(started) >= 2.5, "The verified result must be readable before it closes")
-        precondition(success.verifiedDetails() == nil && snapshot.targets == [result])
+        precondition(success.resultDetails() == nil && snapshot.targets == [result])
         precondition(snapshot.diagnostics.hasSuffix(diagnostics) && snapshot.diagnostics.contains("builder_commit="))
         precondition(partial.isTerminal && inconsistent.isTerminal && refresh.isTerminal)
         precondition(replaced.showsVerifiedSuccess, "An earlier timer cleared the new result")

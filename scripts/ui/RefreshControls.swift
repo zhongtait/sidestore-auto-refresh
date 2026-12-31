@@ -88,15 +88,19 @@ final class LCManualRefresh: ObservableObject {
     }
 
     // The sheet keeps its own result after the button returns to idle.
-    struct VerifiedDetails: Identifiable {
+    struct ResultDetails: Identifiable {
         let id: String
         let targets: [V3RefreshAllTargetRow]
+        let counts: V3RefreshAllOutcomeCounts?
+        let skipped: Int
+        let verified: Bool
         let diagnostics: String
     }
 
-    func verifiedDetails() -> VerifiedDetails? {
-        guard showsVerifiedSuccess else { return nil }
-        return VerifiedDetails(id: requestID, targets: attempt.targets,
+    func resultDetails() -> ResultDetails? {
+        guard isTerminal else { return nil }
+        return ResultDetails(id: requestID, targets: attempt.targets,
+            counts: attempt.counts, skipped: skipped, verified: showsVerifiedSuccess,
             diagnostics: V3DiagnosticCopy.details(visibleMessage: message, technical: diagnostics))
     }
 
@@ -166,8 +170,7 @@ struct V3RefreshAllButton: View {
     @State private var uncertaintyTicket: V3RefreshUncertaintyTicket?
     @State private var showUncertaintyAcknowledgment = false
     @State private var uncertaintyNotice = ""
-    @State private var verifiedDetails: LCManualRefresh.VerifiedDetails?
-    @State private var showDiagnosticsPreview = false
+    @State private var resultDetails: LCManualRefresh.ResultDetails?
     @State private var showRefreshReconciliation = false
     @State private var waitingForVPN = false
     @State private var resumedWithVPN = false
@@ -242,11 +245,23 @@ struct V3RefreshAllButton: View {
         }
         .buttonStyle(.borderless)
         // LC_UNCERTAINTY_DIALOG
-        .sheet(item: $verifiedDetails) { details in
+        .sheet(item: $resultDetails) { details in
             NavigationView {
                 List {
-                    ForEach(details.targets) { row in targetRow(row) }
-                    LCDiagnosticDisclosure(details: details.diagnostics)
+                    if details.skipped > 0 {
+                        Text(verbatim: language.skippedRefresh(details.skipped)).font(.headline)
+                    }
+                    if let counts = details.counts, details.verified || !counts.isFullyVerified {
+                        Text(verbatim: V3RefreshResultText.counts(counts, language: language))
+                            .font(.headline)
+                            .accessibilityLabel(Text(verbatim: V3RefreshResultText.spokenCounts(counts, language: language)))
+                    }
+                    if details.targets.isEmpty {
+                        LCDiagnosticText(details: details.diagnostics)
+                    } else {
+                        Section { ForEach(details.targets) { row in targetRow(row) } }
+                        Section { LCDiagnosticDisclosure(details: details.diagnostics) }
+                    }
                 }
                 .navigationTitle("Refresh Diagnostics")
                 .navigationBarTitleDisplayMode(.inline)
@@ -257,16 +272,12 @@ struct V3RefreshAllButton: View {
                         }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { verifiedDetails = nil }
+                        Button("Done") { resultDetails = nil }
                     }
                 }
             }
             .navigationViewStyle(.stack)
             .modifier(V3PageDirection())
-        }
-        .sheet(isPresented: $showDiagnosticsPreview) {
-            V3DiagnosticPreviewSheet(title: "Refresh Diagnostics",
-                text: V3DiagnosticCopy.details(visibleMessage: refresh.message, technical: refresh.diagnostics))
         }
         .goesOnWithVPN(after: refresh.attempt.phase == .failed && refresh.canRetry && !resumedWithVPN
             ? refresh.connectionProblem : nil, waiting: $waitingForVPN) {
@@ -376,7 +387,7 @@ struct V3RefreshAllButton: View {
         }
         if refresh.showsVerifiedSuccess && !activity.uncertain {
             Button {
-                verifiedDetails = refresh.verifiedDetails()
+                resultDetails = refresh.resultDetails()
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
@@ -396,28 +407,30 @@ struct V3RefreshAllButton: View {
             .accessibilityLabel(Text(verbatim: refresh.attempt.counts.map {
                 V3RefreshResultText.spokenCounts($0, language: language)
             } ?? language.ui("Refresh verified")))
-            .accessibilityHint(Text("Preview Diagnostics"))
+            .accessibilityHint(Text(verbatim: language.ui("Technical details")))
         } else if refresh.isTerminal && !refresh.showsVerifiedSuccess {
-            LCProblemCard(title: refresh.skipped > 0 ? language.skippedRefresh(refresh.skipped) :
-                    LCProblemCardText.summary(refresh.message, language: language),
+            LCProblemCard(title: warningTitle,
                 guidance: refresh.connectionProblem == nil ? refresh.terminalFailure.map {
                     V3Localization.prose($0.recommendedAction, language: language)
                 } : nil,
-                diagnostics: V3DiagnosticCopy.details(visibleMessage: refresh.message, technical: refresh.diagnostics),
                 dismiss: { resumedWithVPN = false; refresh.acknowledge() }) {
-                if let counts = refresh.attempt.counts {
+                if let counts = refresh.attempt.counts, !counts.isFullyVerified {
                     Text(verbatim: V3RefreshResultText.counts(counts, language: language))
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(counts.isFullyVerified ? .green : .orange)
+                        .font(.footnote.weight(.medium))
                         .accessibilityLabel(Text(verbatim: V3RefreshResultText.spokenCounts(counts, language: language)))
                 }
-                ForEach(refresh.attempt.targets) { row in targetRow(row) }
                 if let problem = refresh.connectionProblem {
                     V3ConnectionHelp(problem: problem, next: waitingForVPN ? .goesOnByItself
                         : refresh.canRetry ? .tryAgain : .startAgain)
                 }
                 if refresh.attempt.phase == .failed { recoveryActions }
-                Button("Preview Diagnostics") { showDiagnosticsPreview = true }.font(.caption)
+                Button { resultDetails = refresh.resultDetails() } label: {
+                    Label {
+                        Text(verbatim: language.ui("Technical details"))
+                    } icon: { Image(systemName: "info.circle") }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
             }
         } else if status.refreshPrerequisite.blocksRefresh {
             LCProblemCard(title: V3Localization.prose(status.pairing, language: language),
@@ -433,6 +446,12 @@ struct V3RefreshAllButton: View {
             Text(verbatim: language.uncertainHelp)
                 .font(.footnote).foregroundColor(.orange)
         }
+    }
+
+    private var warningTitle: String {
+        if refresh.skipped > 0 { return language.skippedRefresh(refresh.skipped) }
+        if refresh.attempt.phase == .completed { return language.ui("Renewal not confirmed") }
+        return LCProblemCardText.summary(refresh.message, language: language)
     }
 
     @ViewBuilder private var recoveryActions: some View {

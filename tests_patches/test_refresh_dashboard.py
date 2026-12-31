@@ -167,20 +167,29 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn('Image(systemName: "checkmark.circle.fill").foregroundColor(.green)', verified)
         self.assertIn('language.ui("Refresh verified")', verified)
         self.assertIn("V3RefreshResultText.spokenCounts", verified)
-        self.assertIn("verifiedDetails = refresh.verifiedDetails()", verified)
+        self.assertIn("resultDetails = refresh.resultDetails()", verified)
         self.assertNotIn("LCProblemCard", verified)
         self.assertIn(verified + " else if refresh.isTerminal && !refresh.showsVerifiedSuccess {", feedback)
         warning = declaration(feedback, "else if refresh.isTerminal && !refresh.showsVerifiedSuccess {")
         self.assertIn("LCProblemCard(", warning)
         self.assertIn("refresh.acknowledge()", warning)
         self.assertIn("recoveryActions", warning)
-        sheet = declaration(button, ".sheet(item: $verifiedDetails)")
+        self.assertIn("resultDetails = refresh.resultDetails()", warning)
+        self.assertNotIn("Preview Diagnostics", button)
+        self.assertNotIn("ForEach(refresh.attempt.targets)", warning)
+        self.assertNotIn("diagnostics:", warning)
+        self.assertIn(".frame(minWidth: 44, minHeight: 44)", declaration(shell, "struct LCProblemCard<"))
+        sheet = declaration(button, ".sheet(item: $resultDetails)")
+        self.assertIn("ShareLink(item: details.diagnostics)", sheet)
+        self.assertIn("LCDiagnosticText(details: details.diagnostics)", sheet)
+        self.assertIn("UIPasteboard.general.string = details", declaration(shell, "struct LCDiagnosticText:"))
         self.assertIn("ForEach(details.targets)", sheet)
         self.assertIn("LCDiagnosticDisclosure(details: details.diagnostics)", sheet)
         self.assertNotIn("refresh.diagnostics", sheet)
         row = declaration(button, "private func targetRow(")
         self.assertIn("row.displayName(in: status.isStale ? [] : status.installedApps)", row)
         self.assertIn("Text(verbatim: displayName.isEmpty ? row.bundleID", row)
+        self.assertNotIn(".lineLimit(3)", row)
         self.assertIn("displayName.isEmpty ? row.bundleID : displayName", row)
         self.assertIn(r"name=\(row.name) outcome=\(row.outcome)", declaration(shell, "private func renderAttempt("))
 
@@ -483,8 +492,9 @@ precondition(tabs.visibleTab == .home && tabs.status.refreshPresented && tabs.st
 precondition(tabs.status.refreshRoute.id != route.id)
 tabs.status.openRefresh(on: tabs.sharedModel, page: .history)
 precondition(tabs.status.refreshRoute.page == .history && tabs.status.refreshRoute.app == nil)
-for token in ["verified", "hostProfileAdvanced", "profileOnlyRenewed"] {
+for token in ["verified", "renewed", "hostProfileAdvanced", "profileOnlyRenewed"] {
     precondition(LCRefreshResultStyle(token) == .verified)
+    precondition(LCRefreshResultStyle(token, skipped: 1) == .attention)
 }
 for token in ["completed", "coalesced", "unknown", "user_acknowledged_uncertainty"] {
     precondition(LCRefreshResultStyle(token) == .event)
@@ -571,6 +581,8 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         let record = ["result": "profileOnlyRenewed", "detail": V3RefreshRenewalOutcome.profileOnlyRenewed.message + "\n" + skipped,
                       "technical": "code=1", "post_check_callback": "true"]
         precondition(LCProblemCardText.historyDetails(record) == record["detail"]! + "\ncode=1\npost_check_callback=true")
+        precondition(LCProblemCardText.skippedCount(record) == 2)
+        precondition(LCProblemCardText.skippedCount(["result": "failed", "detail": skipped]) == 0)
 
         let suite = "test.refresh.dashboard." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

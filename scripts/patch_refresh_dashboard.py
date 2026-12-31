@@ -203,8 +203,19 @@ def patch_refresh_controls(shell: str) -> str:
     rows = replace(rows, "        let expiration = expirationPresentation(row)",
                    "        let expiration = expirationPresentation(row)\n"
                    "        let displayName = row.displayName(in: status.isStale ? [] : status.installedApps)")
-    rows = replace(rows, r'Text(row.name.isEmpty ? row.bundleID : "\(row.name) · \(row.bundleID)")',
-                   r'Text(verbatim: displayName.isEmpty ? row.bundleID : "\(displayName) · \(row.bundleID)")')
+    # Keep names and expiration dates readable at large text sizes. The
+    # technical identifier is useful for disambiguation, but not the title.
+    row_label = region(rows, '                Text(row.name.isEmpty ?', '                if !reason.isEmpty {')
+    rows = replace(rows, row_label, '''                Text(verbatim: displayName.isEmpty ? row.bundleID : displayName)
+                    .font(.headline)
+                if !displayName.isEmpty && !row.bundleID.isEmpty && displayName != row.bundleID {
+                    Text(verbatim: row.bundleID).font(.caption).foregroundColor(.secondary)
+                }
+                Text(verbatim: outcome).font(.subheadline.weight(.medium))
+''')
+    rows = replace(rows, 'VStack(alignment: .leading, spacing: 1)', 'VStack(alignment: .leading, spacing: 4)')
+    rows = replace(rows, '                .font(.caption)\n', '                .font(.headline)\n')
+    rows = rows.replace('.font(.caption2)', '.font(.footnote)')
     rows = replace(rows, "row.name.isEmpty ? row.bundleID : row.name",
                    "displayName.isEmpty ? row.bundleID : displayName")
     actions = region(original, "    private func checkAgain()", "    private func start()")
@@ -576,17 +587,20 @@ def patch_settings(settings: str, home: str) -> str:
             + "\n" + hub + "\n" + INTERFACE_COPY.read_text(encoding="utf-8"))
 
 
-REFRESH_SECTIONS = Template(r'''            // LC_REFRESH_DASHBOARD_V4
+REFRESH_SECTIONS = r'''            // LC_REFRESH_DASHBOARD_V4
             Section {
                 lastResult
                 refreshAction
                 if route.app == nil && !activity.running && !lastError.isEmpty && (v3Status?.manualRefresh.attempt.phase ?? .idle) == .idle {
-                    DisclosureGroup {
-                        Text(verbatim: lastError).font(.caption2).textSelection(.enabled)
-$copy
-                    } label: {
-                        Text(verbatim: LCProblemCardText.summary(lastError, language: .resolve(dateLocale.identifier)))
-                            .font(.footnote).foregroundColor(.red)
+                    Button { showDiagnosticsPreview = true } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: LCProblemCardText.summary(lastError, language: language))
+                                .font(.subheadline).foregroundColor(.primary)
+                            Text(verbatim: language.ui("Technical details")).font(.subheadline)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contentShape(Rectangle())
                     }
                 }
                 if v3Status == nil && !uncertainMutation.isEmpty {
@@ -600,7 +614,7 @@ $copy
             } else {
                 scheduleSections
             }
-''')
+'''
 
 
 SCHEDULE_SECTIONS = Template(r'''    @ViewBuilder var scheduleSections: some View {
@@ -662,8 +676,12 @@ def patch_refresh(view: str) -> str:
     view = replace(view, "    private var manualRefreshBlocked: Bool {", '''    private var manualRefreshBlocked: Bool {
         if route.app != nil || activity.running || activity.uncertain { return true }''')
     old = region(view, '            Section("Status") {', "            historySection\n")
-    copy = region(old, '                Button(LocalizedStringKey(copied ? "Copied" : "Copy Refresh Diagnostics"))',
-                  '            }\n            Section {\n                // V3_REFRESH_PREREQUISITE_POLICY_V1')
+    # The preview already has Copy and Export. Keep the original error text
+    # alongside the run diagnostics without a second inline preview.
+    view = replace(view, '    @State private var copied = false\n', '')
+    view = replace(view, '            copied = false\n', '')
+    view = replace(view, 'V3DiagnosticPreviewSheet(title: "Refresh Diagnostics", text: refreshDiagnostics())',
+                   r'V3DiagnosticPreviewSheet(title: "Refresh Diagnostics", text: lastError + "\n" + refreshDiagnostics())')
     toggle = region(old, '                Toggle("Refresh automatically"', '                Picker("How often"')
     controls = region(old, '                Picker("How often"',
                       '                if frequency != "interval" {\n                    DatePicker')
@@ -683,12 +701,11 @@ def patch_refresh(view: str) -> str:
     schedule = replace(schedule, '            Section {\n                if enabled && !sharedStoreUnavailable {',
                        needs + '            Section {\n                if enabled && !sharedStoreUnavailable {')
     manager = replace(REFRESH_MANAGER.read_text(encoding="utf-8"), "    // LC_SCHEDULE_SECTIONS", schedule)
-    view = replace(view, old + "            historySection\n",
-                   REFRESH_SECTIONS.substitute(copy=indent(copy.rstrip(), "    "))) + "\n" + manager
+    view = replace(view, old + "            historySection\n", REFRESH_SECTIONS) + "\n" + manager
     view = replace(view, "                    .accessibilityHidden(true)\n            }\n            VStack(alignment: .leading, spacing: 2) {",
                    '''                    .accessibilityHidden(true)
             } else {
-                LCRefreshResultIcon(result: entry.values["result"])
+                LCRefreshResultIcon(result: entry.values["result"], skipped: LCProblemCardText.skippedCount(entry.values))
             }
             VStack(alignment: .leading, spacing: 2) {''')
     view = replace(view, '                    Text(V3Localization.date(date, date: .abbreviated, time: .shortened, language: .resolve(dateLocale.identifier)))',
@@ -707,6 +724,10 @@ def patch_refresh(view: str) -> str:
                     LCDiagnosticDisclosure(details: details)
                 }
 ''')
+    # Let VoiceOver reach the disclosure and copy action outside selection mode.
+    view = replace(view, '        .accessibilityElement(children: .combine)\n        .contentShape(Rectangle())',
+                   '        .accessibilityElement(children: isSelectingHistory ? .combine : .contain)\n'
+                   '        .contentShape(Rectangle())')
     # Keep the upstream direction-aware history title.
     return view
 

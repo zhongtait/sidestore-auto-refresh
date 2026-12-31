@@ -29,20 +29,27 @@ enum LCProblemCardText {
         return headline == V3Localization.string(unavailable, language: language) ? language.ui(unavailable) : headline
     }
 
+    // Only the scheduler's bounded, fixed prefix carries a skipped count in history.
+    static func skippedCount(_ values: [String: String]) -> Int {
+        guard let result = values["result"], ["verified", "renewed", "profileOnlyRenewed", "hostProfileAdvanced"].contains(result),
+              let detail = values["detail"] else { return 0 }
+        let prefix = "Profile renewal was verified for the attempted targets; "
+        for line in detail.split(separator: "\n") where line.hasPrefix(prefix) {
+            if let count = Int(line.dropFirst(prefix.count).prefix(while: { $0.isNumber })), count > 0 {
+                return count
+            }
+        }
+        return 0
+    }
+
     static func historySummary(_ values: [String: String], language: V3AppLanguage) -> String? {
         if let window = language.missedWindowSummary(values["in_window_callback"]) { return window }
         guard let detail = values["detail"], !detail.isEmpty else { return nil }
+        let skipped = skippedCount(values)
+        if skipped > 0 { return language.skippedRefresh(skipped) }
         switch values["result"] {
-        case "verified", "profileOnlyRenewed", "hostProfileAdvanced":
-            // A verified attempt can still have skipped running apps.
-            let prefix = "Profile renewal was verified for the attempted targets; "
-            for line in detail.split(separator: "\n") where line.hasPrefix(prefix) {
-                if let count = Int(line.dropFirst(prefix.count).prefix(while: { $0.isNumber })), count > 0 {
-                    return language.skippedRefresh(count)
-                }
-            }
-            return nil
-        case "coalesced", "user_acknowledged_uncertainty": return nil
+        case "verified", "renewed", "profileOnlyRenewed", "hostProfileAdvanced",
+             "coalesced", "user_acknowledged_uncertainty": return nil
         default:
             let text = summary(detail, language: language)
             return text == language.ui("Some details are unavailable in the selected language.") ? nil : text
@@ -57,27 +64,42 @@ enum LCProblemCardText {
     }
 }
 
+struct LCDiagnosticText: View {
+    let details: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                UIPasteboard.general.string = details
+                copied = true
+            } label: {
+                Label(LocalizedStringKey(copied ? "Copied" : "Copy Diagnostics"),
+                      systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            Text(verbatim: details).font(.footnote.monospaced()).textSelection(.enabled)
+                .foregroundColor(.primary)
+                .environment(\.layoutDirection, .leftToRight)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: details) { _ in copied = false }
+    }
+}
+
 struct LCDiagnosticDisclosure: View {
     @Environment(\.locale) private var locale
     let details: String
-    @State private var copied = false
+
     var body: some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: details).font(.caption2).textSelection(.enabled)
-                    .environment(\.layoutDirection, .leftToRight)
-                Button(LocalizedStringKey(copied ? "Copied" : "Copy Diagnostics")) {
-                    UIPasteboard.general.string = details
-                    copied = true
-                }
-                .buttonStyle(.borderless)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            LCDiagnosticText(details: details)
         } label: {
             Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui("Technical details"))
+                .font(.subheadline).foregroundColor(.accentColor).frame(minHeight: 44)
         }
-        .font(.caption).foregroundColor(.secondary)
-        .onChange(of: details) { _ in copied = false }
     }
 }
 
@@ -93,18 +115,19 @@ struct LCProblemCard<Actions: View>: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange).accessibilityHidden(true)
-                Text(verbatim: title).font(.subheadline.weight(.semibold))
+                Text(verbatim: title).font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let dismiss {
                     Button(action: dismiss) {
                         Image(systemName: "xmark.circle.fill").font(.title3)
-                            .foregroundColor(.secondary).frame(minWidth: 36, minHeight: 36)
+                            .foregroundColor(.secondary).frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(Text("Dismiss"))
                 }
             }
-            if let guidance, !guidance.isEmpty {
-                Text(verbatim: guidance).font(.footnote).foregroundColor(.secondary)
+            if let guidance, !guidance.isEmpty, guidance != title {
+                Text(verbatim: guidance).font(.subheadline).foregroundColor(.primary)
             }
             actions()
             if let diagnostics, !diagnostics.isEmpty {
@@ -116,7 +139,8 @@ struct LCProblemCard<Actions: View>: View {
         .font(.subheadline.weight(.medium))
         .buttonStyle(.borderless)
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.orange.opacity(0.09)))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color(uiColor: .secondarySystemGroupedBackground)))
     }
 }
 
