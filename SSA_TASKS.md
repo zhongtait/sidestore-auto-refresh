@@ -975,3 +975,4 @@ Acceptance record: .audit\supervisor\acceptance.json (10 task record(s))
 | ID | Component | Task | State | Scope |
 |---|---|---|---|---|
 | FORK-UI-602 | Dashboard patch | Check refresh feedback, expiry, history, certificates and settings against the v6.0.2 source | TEST_VERIFIED | Local tests only. The patched IPA still needs device checks. |
+| FORK-UI-602-LAYOUT | Dashboard patch | Simplify Home and app rows, clarify source errors and improve account recovery and history controls | TEST_VERIFIED | 144 local tests passed. iOS device checks remain pending. |

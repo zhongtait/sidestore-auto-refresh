@@ -1170,3 +1170,15 @@ correlated certificate-list rejection with HTTP 401 recommends signing in again.
 The commands and scope are under `fork_ui_602` in SSA_EVIDENCE.json. On a device, check the
 three-second transition, the detail sheet after the button returns, large text, dark mode,
 VoiceOver, and cancelling sign-out. No upstream acceptance record changes.
+
+## Home and app list layout on the v6.0.2 test branch
+
+FORK-UI-602-LAYOUT reached `TEST_VERIFIED`. Home pairs the earliest expiry with its own
+app and shows a compact schedule and verified history time. Sideloaded rows share a group.
+Certificate-list 401s link to the existing account review and sign-out confirmation.
+History selection hides Clear All. Source failures now share one diagnostic disclosure.
+
+Local checks are under `fork_ui_602_layout` in SSA_EVIDENCE.json. On iOS, verify the countdown
+at large text sizes, both color schemes, the scoped refresh actions, opening and closing
+result details, and the account path from a portal rejection. Keep main unchanged pending
+device acceptance.
