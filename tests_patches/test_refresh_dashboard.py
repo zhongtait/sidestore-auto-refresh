@@ -45,6 +45,7 @@ def refresh_types(shell, support):
             "struct V3RefreshAllAttemptState {", "enum V3RefreshAllFailureDiagnostics {",
             "enum V3RefreshPrerequisiteState:", "enum V3RefreshPrerequisiteKind:",
             "struct V3RefreshPrerequisite:", "enum V3RetryDisposition:", "struct V3OperationFailureDetails {",
+            "private enum LCCertificatePresentation {",
             "enum V3AppIdentity:", "struct V3SideStoreApp:", "enum LCAppScope:", "enum LCAppRefreshTarget:",
         )),
         pinned("LiveContainerSwiftUI/Models/V3SignInReport.swift"),
@@ -335,6 +336,30 @@ class RefreshDashboardTests(unittest.TestCase):
         subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)], check=True, timeout=120)
         subprocess.run([str(binary)], check=True, timeout=30)
 
+    def test_certificate_rows_preserve_portal_ownership_mutations_and_confirmations(self):
+        certificates.patch_repository(self.root)
+        old = declaration(self.views()[0], "struct V3CertificatesView:")
+        dashboard.patch_repository(self.root)
+        shell = self.views()[0]
+        view = declaration(shell, "struct V3CertificatesView:")
+        rows = declaration(shell, "private extension V3CertificatesView {")
+        for marker in ("private func loadPortal()", "private func reload()", "private func setActive(",
+                       "private func runConfirmed(", "private func presentCertificateFailure(",
+                       '.confirmationDialog("Are you sure?"', '.onChange(of: status.identityStamp)',
+                       '.onChange(of: status.authenticationActive)'):
+            self.assertIn(declaration(old, marker), view)
+        self.assertIn("LC_CERT_EXPORT_GUIDANCE_V2", view)
+        self.assertIn("certificateRow(cert, onDevice: true)", view)
+        self.assertIn("certificateRow(cert, onDevice: false)", view)
+        self.assertLess(rows.index("certificateLanguage.shortExpiry"), rows.index("Text(verbatim: cert.serial)"))
+        self.assertIn("if onDevice && !cert.active", rows)
+        self.assertIn('confirm = (onDevice ? "delete" : "revoke", cert.serial)', rows)
+        self.assertIn(".buttonStyle(.borderless)", rows)
+        self.assertIn("failure.diagnosticCode", rows)
+        self.assertIn("technical: failure.technicalDetails", rows)
+        self.assertNotIn("status.signOut()", rows)
+        self.assertNotIn("V3ServiceBridge.shared.request", rows)
+
     def test_settings_keeps_destinations_bindings_and_certificate_routes(self):
         certificates.patch_repository(self.root)
         signing.patch_repository(self.root)
@@ -607,6 +632,10 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         var screen = Dashboard(defaults: defaults)
         defaults.set(future, forKey: "liveContainerAutoRefreshTargetDeadline")
         precondition(Set(V3AppLanguage.allCases.map(\.chooseRefreshApp)).count == 5)
+        precondition(Set(V3AppLanguage.allCases.map(\.portalSignInTitle)).count == 5)
+        precondition(Set(V3AppLanguage.allCases.map(\.portalSignInHelp)).count == 5)
+        precondition(V3AppLanguage.simplifiedChinese.portalSignInHelp.contains("设置 → 账户与签名"))
+        precondition(V3AppLanguage.traditionalChinese.portalSignInHelp.contains("設定 → 帳號與簽署"))
         precondition(Set(V3AppLanguage.allCases.map(\.scheduleScope)).count == 5)
         for language in V3AppLanguage.allCases {
             screen.dateLocale = Locale(identifier: language.rawValue)

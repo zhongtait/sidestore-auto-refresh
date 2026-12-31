@@ -33,6 +33,18 @@ extension V3AppLanguage {
     var behaviorTitle: String {
         copy("App Behavior & Privacy", "应用行为与隐私", "應用程式行為與隱私", "התנהגות ופרטיות", "Поведение и приватность")
     }
+    var portalSignInTitle: String {
+        copy("The developer portal rejected this sign-in (401)", "开发者门户未接受当前登录（401）",
+             "開發者入口網站未接受目前的登入（401）", "פורטל המפתחים דחה את ההתחברות הנוכחית (401)",
+             "Портал разработчика отклонил авторизацию (401)")
+    }
+    var portalSignInHelp: String {
+        copy("In Settings → Account and Signing, sign out and sign back in. Then load the portal certificates again.",
+             "请到「设置 → 账户与签名」退出后重新登录，再加载门户证书。",
+             "請到「設定 → 帳號與簽署」登出後重新登入，再載入開發者網站憑證。",
+             "בהגדרות, תחת חשבון וחתימה, צאו מהחשבון והיכנסו שוב. לאחר מכן טענו שוב את תעודות החתימה מהפורטל.",
+             "В разделе «Настройки → Аккаунт и подпись» выйдите из аккаунта и войдите снова. Затем повторно загрузите сертификаты с портала.")
+    }
     var fullResetWarning: String {
         copy("This deletes the SideStore database, Apps folder and saved sign-in and signing data on this device. This cannot be undone.",
              "将删除本机的 SideStore 数据库、Apps 文件夹、登录信息和签名数据。此操作无法撤销。",

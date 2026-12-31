@@ -62,8 +62,33 @@ struct AppActions {
         precondition(hint()?.contains("server_code") == false)
     }
 
+    static func checkCertificatePortalGuidance() {
+        func hint(operation: String = "command", request: String? = "certPortalList", http: String = "401",
+                  step: CombinedFailure.SourceStep = .fetchCertificate,
+                  cause: CombinedFailure.SafeCause = .developerPortalRejectedRequest) -> Bool {
+            let id = UUID().uuidString
+            var failure = CombinedFailure(operation: operation, stage: .signing, code: .failed, id: id,
+                safeCause: cause, sourceStep: step,
+                signingContext: ["typed_error": "sideSignServerReportedError", "http_status": http])
+            if let request { failure.annotatingRequest(requestedOperation: request, requestID: id) }
+            return LCCertificatePresentation.portalNeedsSignIn(failure)
+        }
+        precondition(hint())
+        // The wire error normalizes the operation to command. Only the
+        // correlated host context establishes which command was requested.
+        precondition(hint(operation: "certPortalList"))
+        precondition(!hint(operation: "certPortalList", request: nil))
+        precondition(!hint(request: nil) && !hint(request: "certPortalListExtra"))
+        precondition(!hint(request: "certCreate") && !hint(request: "certRevoke"))
+        precondition(!hint(http: "403") && !hint(http: "unavailable"))
+        precondition(!hint(step: .certificateValidation) && !hint(cause: .unknownSigningCause))
+        precondition(!hint(operation: "refresh", request: nil, http: "unavailable",
+                           step: .certificateValidation, cause: .unknownSigningCause))
+    }
+
     @MainActor static func main() async {
         checkSignInHelp()
+        checkCertificatePortalGuidance()
         let now = Date()
         func app(_ name: String, _ hours: Double, host: Bool = false, active: Bool = true) -> V3SideStoreApp {
             V3SideStoreApp(["identifier": name, "bundleID": "org.example." + name,

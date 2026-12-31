@@ -27,6 +27,7 @@ GUEST_LIBRARY = UI / "GuestLibrary.swift"
 REFRESH_CONTROLS = UI / "RefreshControls.swift"
 REFRESH_MANAGER = UI / "RefreshManager.swift"
 PROBLEM_CARD = UI / "ProblemCard.swift"
+CERTIFICATE_LIST = UI / "CertificateList.swift"
 SETTINGS_HUB = UI / "SettingsHub.swift"
 INTERFACE_COPY = UI / "InterfaceCopy.swift"
 
@@ -100,7 +101,31 @@ def patch_shell(shell: str, home: str) -> str:
     shell = patch_refresh_controls(shell)
     shell = patch_operation_sheet(shell)
     shell = patch_sidestore_sections(patch_tabs(shell))
-    return patch_expiry_labels(shell)
+    return patch_expiry_labels(patch_certificate_list(shell))
+
+
+def patch_certificate_list(shell: str) -> str:
+    # Retain the original certificate reads, mutation handlers, identity
+    # transitions, confirmation dialog and the earlier empty-state patch.
+    original = region(shell, "struct V3CertificatesView: View {", "    private func presentCertificateFailure(")
+    error = region(original, '            if !message.isEmpty {', '            if !notice.isEmpty {')
+    local = region(original, '                ForEach(local) { cert in', '            }\n            Section("Developer Portal") {')
+    portal = region(original, '                    ForEach(portal) { cert in', '                    Button("Request New Certificate")')
+    view = replace(original, error, '''            if !message.isEmpty {
+                Section { certificateProblem }
+            }
+''')
+    view = replace(view, local, '''                ForEach(local.filter { $0.active } + local.filter { !$0.active }) { cert in
+                    certificateRow(cert, onDevice: true)
+                }
+''')
+    view = replace(view, portal, '''                    ForEach(portal) { cert in
+                        certificateRow(cert, onDevice: false)
+                    }
+''')
+    view = replace(view, '                        .disabled(!busy.isEmpty)\n                } else {',
+                   '                        .disabled(!busy.isEmpty || !status.authenticated || status.identityStamp == nil)\n                } else {')
+    return replace(shell, original, CERTIFICATE_LIST.read_text(encoding="utf-8") + "\n" + view)
 
 
 def patch_expiry_labels(shell: str) -> str:
@@ -129,7 +154,6 @@ def patch_expiry_labels(shell: str) -> str:
     language = 'V3AppLanguage.resolve(dateLocale.identifier)'
     for value, style, label, method, count in (
         ("date", "shortened", "Expires %@", "shortExpiry", 1),
-        ("expiry", "omitted", "Expires %@", "shortExpiry", 2),
         ("date", "shortened", "Last verified %@", "lastVerified", 1),
     ):
         date = f'V3Localization.date({value}, date: .abbreviated, time: .{style}, language: {language})'
