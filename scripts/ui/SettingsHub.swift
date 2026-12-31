@@ -1,4 +1,4 @@
-// LC_SETTINGS_HUB_V3
+// LC_SETTINGS_HUB_V4
 // The packaged host keeps its original string catalog.
 extension V3AppLanguage {
     private func copy(_ english: String, _ simplified: String, _ traditional: String,
@@ -341,6 +341,11 @@ private extension LCSettingsView {
                     sideStoreRows(.diagnostics)
                 }
             }
+            if sharedModel.developerMode {
+                page(Text("Developer Settings"), icon: "hammer.fill", color: .secondary) {
+                    developerSettings
+                }
+            }
             page(Text("About"), icon: "info.circle.fill", color: .gray) {
                 about
             }
@@ -349,7 +354,6 @@ private extension LCSettingsView {
         } footer: {
             // LC_VERSION
         }
-        developerSettings
     }
 
     var accountStatus: V3StatusPresentation {
@@ -377,36 +381,40 @@ private extension LCSettingsView {
                 .navigationTitle("Account and Signing")
                 .navigationBarTitleDisplayMode(.inline)
         } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "person.crop.circle.fill")
-                    .font(.system(size: 44))
-                    .foregroundColor(.accentColor)
-                    .accessibilityHidden(true)
+            HStack(spacing: 12) {
+                if !settingsTypeSize.isAccessibilitySize {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.largeTitle)
+                        .foregroundColor(.accentColor)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Account and Signing").font(.title3.weight(.semibold))
                     if summary.isSuccess {
                         Text("Signed in").font(.subheadline).foregroundColor(.secondary)
                         signingStatus
                     } else {
-                        V3LocalizedLabel(summary.title, systemImage: summary.icon)
-                            .font(.subheadline.weight(.medium)).foregroundColor(summary.tint)
+                        Label {
+                            V3LocalizedText(summary.title)
+                        } icon: { Image(systemName: summary.icon).foregroundColor(summary.tint) }
+                        .font(.subheadline.weight(.medium))
                     }
                 }
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
         }
-        .listRowBackground(LinearGradient(colors: [.accentColor.opacity(0.12), .teal.opacity(0.04), .clear],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-            .background(Color(uiColor: .secondarySystemGroupedBackground)))
     }
 
     @ViewBuilder var signingStatus: some View {
         let state = sideStoreStatus.installedHostSigningState
         if let warning = certificateWarning {
-            V3LocalizedLabel(warning, systemImage: "exclamationmark.triangle.fill")
-                .font(.footnote.weight(.semibold)).foregroundColor(.red)
+            Label {
+                V3LocalizedText(warning)
+            } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red) }
+            .font(.subheadline.weight(.medium))
         } else {
             let color: Color = state == .compatible ? .green : (state == .unknown ? .secondary : .orange)
             Label {
@@ -414,8 +422,9 @@ private extension LCSettingsView {
             } icon: {
                 Image(systemName: state == .compatible ? "checkmark.circle.fill" :
                       (state == .unknown ? "questionmark.circle" : "exclamationmark.triangle.fill"))
+                    .foregroundColor(color)
             }
-            .font(.footnote.weight(.medium)).foregroundColor(color)
+            .font(.subheadline)
         }
     }
 
@@ -459,12 +468,13 @@ private extension LCSettingsView {
 
     func row(_ title: Text, icon: String, color: Color, value: String? = nil) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 32, height: 32)
-                .foregroundColor(color)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(color.opacity(0.13)))
-                .accessibilityHidden(true)
+            if !settingsTypeSize.isAccessibilitySize {
+                Image(systemName: icon)
+                    .font(.body.weight(.medium))
+                    .frame(minWidth: 28)
+                    .foregroundColor(color)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 title.foregroundColor(.primary)
                 if let value {
@@ -474,7 +484,7 @@ private extension LCSettingsView {
             .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
     }
 
@@ -510,6 +520,29 @@ private extension LCSettingsView {
     }
 
     @ViewBuilder var developerSettings: some View {
-        // LC_DEVELOPER_SETTINGS
+        Section {
+            // LC_DEVELOPER_SETTINGS
+        } footer: {
+            Text("lc.settings.injectLCItselfDesc".loc)
+        }
+        Section {
+            Button(role: .destructive) {
+                Task { await nukeSideStore() }
+            } label: {
+                Text("Nuke SideStore")
+            }
+            .alert(Text("Nuke SideStore"), isPresented: $fullResetAlert.show) {
+                Button(role: .destructive) {
+                    fullResetAlert.close(result: true)
+                } label: { Text("Nuke SideStore") }
+                Button("lc.common.cancel".loc, role: .cancel) {
+                    fullResetAlert.close(result: false)
+                }
+            } message: {
+                Text(verbatim: displayLanguage.fullResetWarning)
+            }
+        } footer: {
+            Text(verbatim: displayLanguage.fullResetWarning)
+        }
     }
 }

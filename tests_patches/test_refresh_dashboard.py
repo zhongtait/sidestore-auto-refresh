@@ -383,13 +383,25 @@ class RefreshDashboardTests(unittest.TestCase):
             self.assertIn(f'displayLanguage.ui("lc.settings.{key}")', behavior)
         self.assertIn('V3OnScreenText.of("lc.settings.dontSignDesc".loc, language: .selected)', behavior)
         bindings = r"\$[a-zA-Z]\w*"
-        self.assertCountEqual(re.findall(bindings, before) + ["$showSources", "$fullResetAlert", "$mode", "$delay",
+        self.assertCountEqual(re.findall(bindings, before) + ["$showSources", "$fullResetAlert", "$confirmingSignOut", "$mode", "$delay",
             "$style", "$opacity", "$confirmReset", "$returnTintRGB", "$returnBackgroundRGB"], re.findall(bindings, after))
         self.assertIn("LCGuestReturnSettings()", hub)
         self.assertIn(declaration(old_settings, "private func returnColorBinding("), settings)
         self.assertIn(declaration(old_settings, "func handleURL(url: URL)"), settings)
         self.assertIn("await importCertificateFromSideStore(showSuccessAlert: true)", settings)
-        self.assertIn("await nukeSideStore()", declaration(settings, "if sharedModel.developerMode {"))
+        self.assertIn('page(Text("Developer Settings")', declaration(hub, "if sharedModel.developerMode {"))
+        developer = declaration(settings, "var developerSettings: some View")
+        self.assertNotIn("await nukeSideStore()", declaration(developer, "Section {"))
+        self.assertIn("await nukeSideStore()", developer)
+        self.assertIn("@Environment(\\.accessibilityReduceTransparency)", settings)
+        self.assertNotIn("LinearGradient", declaration(settings, "var accountLink:"))
+        self.assertIn("minHeight: 44", declaration(settings, "func row(_ title:"))
+        account = declaration(shell, "struct V3AccountSettings:")
+        self.assertIn("if !status.isStale, status.activeCertificatePresent", account)
+        self.assertNotIn(".lineLimit(1)", declaration(account, "case .account:\n            Section {"))
+        self.assertIn('Button("Sign Out", role: .destructive) { status.signOut() }',
+                      declaration(account, '.confirmationDialog("Sign Out"'))
+        self.assertIn(".onChange(of: status.identityStamp) { _ in confirmingSignOut = false }", account)
         self.assertIn(declaration(old_settings, "func removeCertificate()"), settings)
         self.assertIn(declaration(old_settings, "func nukeSideStore()").replace(
             "certificateRemoveAlert.open()", "fullResetAlert.open()"), settings)

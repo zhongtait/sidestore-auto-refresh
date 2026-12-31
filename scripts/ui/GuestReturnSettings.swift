@@ -1,6 +1,7 @@
 // Compiled in LCSettingsView.swift. Defaults are shared with both guest presenters.
 private struct LCGuestReturnSettings: View {
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     // LC_RETURN_BINDINGS
     @AppStorage("LCGuestReturnMode", store: UserDefaults.lcShared()) private var mode = 0
     @AppStorage("LCGuestReturnDelay", store: UserDefaults.lcShared()) private var delay = 3
@@ -46,7 +47,10 @@ private struct LCGuestReturnSettings: View {
                     .foregroundColor(ink.opacity(previewTab ? 0.8 : 1))
                     .frame(minWidth: previewTab ? 14 : iconOnly ? 32 : 68, minHeight: 32)
                     .background(base.opacity(previewTab ? opacity * 0.65 : opacity))
-                    .background(.ultraThinMaterial)
+                    .background {
+                        if reduceTransparency { dark }
+                        else { Capsule().fill(.ultraThinMaterial) }
+                    }
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 0.5))
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
@@ -172,7 +176,7 @@ private struct LCGuestReturnSettings: View {
                 interaction
             }
             Section {
-                Button { confirmReset = true } label: { Text(verbatim: resetTitle) }
+                Button(role: .destructive) { confirmReset = true } label: { Text(verbatim: resetTitle) }
                     .confirmationDialog(Text(verbatim: resetTitle), isPresented: $confirmReset) {
                         Button(role: .destructive, action: reset) { Text(verbatim: resetTitle) }
                     }

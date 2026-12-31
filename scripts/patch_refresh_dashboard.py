@@ -149,18 +149,10 @@ def patch_expiry_labels(shell: str) -> str:
         return V3SetupStepState(state: schedule.state, detail: detail, detailIsOpaque: true)
     }
 ''')
-    # A certificate's lifetime is distinct from the installed app's validity.
-    # Share formatting without substituting certificate dates for app dates.
     language = 'V3AppLanguage.resolve(dateLocale.identifier)'
-    for value, style, label, method, count in (
-        ("date", "shortened", "Expires %@", "shortExpiry", 1),
-        ("date", "shortened", "Last verified %@", "lastVerified", 1),
-    ):
-        date = f'V3Localization.date({value}, date: .abbreviated, time: .{style}, language: {language})'
-        old = f'Text(V3Localization.format("{label}", {date}, language: .resolve(dateLocale.identifier)))'
-        if shell.count(old) != count:
-            raise ValueError(f"Unexpected count for {method}({value})")
-        shell = shell.replace(old, f'Text(verbatim: {language}.{method}(LCAppValidity.dateText({value}, language: {language})))')
+    date = f'V3Localization.date(date, date: .abbreviated, time: .shortened, language: {language})'
+    shell = replace(shell, f'Text(V3Localization.format("Last verified %@", {date}, language: .resolve(dateLocale.identifier)))',
+                    f'Text(verbatim: {language}.lastVerified(LCAppValidity.dateText(date, language: {language})))')
     host = region(shell, '                ForEach(status.installedApps.filter { $0.isHost }) { app in',
                   '                // V3_PROVISIONING_NEEDS_ATTENTION_V1')
     shell = replace(shell, host, '''                ForEach(status.installedApps.filter { $0.isHost }) { app in
@@ -505,8 +497,66 @@ def patch_sidestore_sections(shell: str) -> str:
     # Pairing and Connection are adjacent on the Settings root.
     device = sections.pop("device")
     unique(device, 'link("Connection", icon: "network") { V3ConnectionView().environmentObject(status) }')
+    account = sections["account"]
+    for title, symbol, inset in (("Saved Apple ID", "person.crop.circle.fill", 20),
+                                 ("Apple ID", "person.crop.circle.fill", 16),
+                                 ("Team", "person.2.fill", 12), ("Signing", "signature", 12)):
+        label = "V3LocalizedLabel" if title == "Saved Apple ID" else "Label"
+        padding = " " * inset
+        account = replace(account, padding + "HStack {\n" + padding +
+                          f'    {label}("{title}", systemImage: "{symbol}")\n' + padding + '    Spacer()',
+                          padding + f'V3ValueRow(Text("{title}")) {{')
+    account = account.replace('.lineLimit(1)', '.lineLimit(nil).fixedSize(horizontal: false, vertical: true)')
+    # The date and the certificate destination belong to the same row. Only
+    # show a date from a current snapshot, never an app's profile expiry here.
+    date = region(account, '            if let date = status.certificateExpiration {',
+                  '            ForEach(status.installedApps.filter { $0.isHost }) { app in')
+    account = replace(account, date, '''            NavigationLink {
+                V3CertificatesView().environmentObject(status)
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Certificates")
+                        if !status.isStale, status.activeCertificatePresent,
+                           let date = status.certificateExpiration, date > .distantPast, date < .distantFuture {
+                            let language = V3AppLanguage.resolve(dateLocale.identifier)
+                            Text(verbatim: language.shortExpiry(LCAppValidity.dateText(date, language: language)))
+                                .font(.subheadline).foregroundColor(.secondary)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } icon: { Image(systemName: "doc.text") }
+            }
+''')
+    account = replace(account, '            link("Certificates", icon: "doc.text") { V3CertificatesView().environmentObject(status) }\n', '')
+    account = replace(account, '''            if identityPresentation.showSignOut {
+                Button(role: .destructive) {
+                    status.signOut()
+                } label: {
+                    Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
+        }''', '''        }
+        if identityPresentation.showSignOut {
+            Section {
+                Button(role: .destructive) {
+                    confirmingSignOut = true
+                } label: {
+                    Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+                .confirmationDialog("Sign Out", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+                    Button("Sign Out", role: .destructive) { status.signOut() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Sign Out does not remove signing certificates. Open Certificates to review or remove a saved certificate.")
+                }
+                .onChange(of: status.identityStamp) { _ in confirmingSignOut = false }
+            }
+        }''')
+    sections["account"] = account
     pages = '''    enum Page { case account, apps, services, diagnostics, runtime }
     let page: Page
+    @State private var confirmingSignOut = false
 
     var body: some View {
         switch page {
@@ -525,7 +575,8 @@ def patch_settings(settings: str, home: str) -> str:
     settings = replace(settings, helper, helper + "\n    @StateObject private var fullResetAlert = YesNoHelper()")
     guard = "    func nukeSideStore() async {\n        guard let doRemove = await certificateRemoveAlert.open(), doRemove else {"
     settings = replace(settings, guard, guard.replace("certificateRemoveAlert", "fullResetAlert"))
-    settings = replace(settings, "    init() {\n        _certificateDataFound", '''    @Binding private var showSources: Bool
+    settings = replace(settings, "    init() {\n        _certificateDataFound", r'''    @Binding private var showSources: Bool
+    @Environment(\.dynamicTypeSize) private var settingsTypeSize
 
     init(showSources: Binding<Bool>) {
         _showSources = showSources
@@ -554,6 +605,15 @@ def patch_settings(settings: str, home: str) -> str:
     version = region(native["version"], "                    Text(LCUtils.getVersionInfo())",
                      "                }\n                    .frame(maxWidth:").rstrip()
     hub = replace(hub, "            // LC_VERSION", indent(dedent(version), "            "))
+    developer = region(native["developer"], '                        Toggle(isOn: $injectToLCItelf)',
+                       '                    } header: {\n                        Text("Developer Settings")')
+    developer = replace(developer, '''                        Button {
+                            Task { await nukeSideStore() }
+                        } label: {
+                            Text("Nuke SideStore")
+                        }
+''', '')
+    hub = replace(hub, '            // LC_DEVELOPER_SETTINGS', indent(dedent(developer.rstrip()), '            '))
     blocks = {
         "CERTIFICATE_CONTROLS": region(native["certificates"], "                        if !certificateDataFound {",
                                        "                    } header: {"),
@@ -562,29 +622,11 @@ def patch_settings(settings: str, home: str) -> str:
         "RUNTIME": native["runtime"],
         "BEHAVIOR": native["behavior"],
         "ABOUT": build + "\n" + native["about"],
-        "DEVELOPER_SETTINGS": native["developer"],
     }
     for name, content in blocks.items():
         hub = replace(hub, f"        // LC_{name}", indent(dedent(content.rstrip()), "        "))
-    hub = replace(hub, '''                Button {
-                    Task { await nukeSideStore() }
-                } label: {
-                    Text("Nuke SideStore")
-                }''', '''                Button(role: .destructive) {
-                    Task { await nukeSideStore() }
-                } label: {
-                    Text("Nuke SideStore")
-                }
-                .alert(Text("Nuke SideStore"), isPresented: $fullResetAlert.show) {
-                    Button(role: .destructive) {
-                        fullResetAlert.close(result: true)
-                    } label: { Text("Nuke SideStore") }
-                    Button("lc.common.cancel".loc, role: .cancel) {
-                        fullResetAlert.close(result: false)
-                    }
-                } message: {
-                    Text(verbatim: displayLanguage.fullResetWarning)
-                }''')
+    hub = replace(hub, '            Button {\n                Task{ await removeCertificate() }',
+                  '            Button(role: .destructive) {\n                Task{ await removeCertificate() }')
     # Preserve the upstream controls, translating only their labels and footers.
     for key in ("jitlessDiagnose", "dynamicColors.desc", "FrameIcon", "FrameIconDesc", "multiLC",
                 "multiLCDesc", "multitaskDesc", "jitEnabler", "JitDesc", "silentSwitchApp",
@@ -774,7 +816,7 @@ def patch_repository(target_dir: Path) -> bool:
     sources = {path: (target_dir / path).read_text(encoding="utf-8")
                for path in (SHELL, REFRESH, SETTINGS, APP_LIST, MULTITASK)}
     if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
-        if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V3" in sources[SETTINGS]
+        if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V4" in sources[SETTINGS]
                 and "if refresh.showsVerifiedSuccess && !activity.uncertain {" in sources[SHELL]):
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")
