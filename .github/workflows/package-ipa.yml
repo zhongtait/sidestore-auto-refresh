@@ -56,12 +56,12 @@ jobs:
           python3 sidestore-auto-refresh/scripts/patch_guest_orientation.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_launch_refresh_policy.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_refresh_recovery_deadlock.py LiveContainer
-          python3 sidestore-auto-refresh/scripts/patch_anisette_autosync.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_cert_export_guidance.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_signing_state_reset.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_refresh_dashboard.py LiveContainer
-          python3 sidestore-auto-refresh/scripts/patch_anisette_client_config.py LiveContainer
           python3 sidestore-auto-refresh/scripts/patch_router_loopback.py LiveContainer
+          # Compare the actual Xcode inputs, after all fork patches, with the official checkout.
+          (cd sidestore-auto-refresh && python3 -B -m tests_patches.verify_upstream_signin ../LiveContainer)
 
       - name: Build Patched Components (TweakLoader, SideStoreSupport & LiveContainerSwiftUI)
         working-directory: LiveContainer
@@ -138,7 +138,6 @@ jobs:
                   b".LCSigningStateResetRequestV1.plist",
                   b"V3AccountDatabaseActivationPendingV1",
                   b"[LC_KEYCHAIN_LOCAL]",
-                  b".LCAnisetteClientConfigRequestV1.plist",
                   b"TunnelOverridePeerIp",
               ],
               target_tl: [
@@ -148,11 +147,14 @@ jobs:
               ],
               target_swiftui: [
                   b"resetEmbeddedSigningState",
-                  b"Reset Saved Signing State",
                   b"LC_HOME_REFRESH_OVERVIEW",
                   b"HEARTBEAT_READINESS_RETRY",
                   b"router_loopback_pair",
               ],
+          }
+          excluded = {
+              target_support: [b".LCAnisetteClientConfigRequestV1.plist"],
+              target_swiftui: [b"V3AnisetteServersDidAutoSync", b"Reset Saved Signing State"],
           }
           for bin_path, tokens in checks.items():
               p = Path(bin_path)
@@ -160,6 +162,8 @@ jobs:
               data = p.read_bytes()
               for token in tokens:
                   assert token in data, f"Missing {token!r} in {bin_path} (size={len(data)})"
+              for token in excluded.get(bin_path, []):
+                  assert token not in data, f"Unexpected fork login marker {token!r} in {bin_path}"
               print(f"Verified {bin_path} ({len(data)} bytes): {[t.decode() for t in tokens]}")
           PY
           echo "Verification passed: SideStoreApp, SideStoreSupport, TweakLoader, and LiveContainerSwiftUI verified successfully."

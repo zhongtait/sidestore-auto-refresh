@@ -1,4 +1,4 @@
-"""Execute the shipped service maintenance helper with local store doubles."""
+"""Execute the inactive fork service maintenance helper with local store doubles."""
 from __future__ import annotations
 
 import json

@@ -46,26 +46,10 @@ FIXTURE_SETTINGS = (
     + "}\n"
 )
 
-FIXTURE_SHELL = (
-    "import SwiftUI\n\n"
-    + patch.SHELL_STORE_OLD
-    + patch.SHELL_STORE_STATE_OLD
-    + "\n"
-    + patch.SHELL_CHECK_OLD
-    + "}\n\nstruct V3SignInView: View {\n"
-    + patch.SHELL_VIEW_STATE_OLD
-    + "    @ViewBuilder private var accountContent: some View {\n"
-    + patch.SHELL_VIEW_BUTTON_OLD
-    + "    }\n"
-    + patch.SHELL_VIEW_CONTENT_OLD
-    + "    }\n}\n"
-)
-
 FIXTURES = {
     patch.HOOKS_REL: FIXTURE_HOOKS,
     patch.SIDESTORE_REL: FIXTURE_SIDESTORE,
     patch.SETTINGS_REL: FIXTURE_SETTINGS,
-    patch.SHELL_REL: FIXTURE_SHELL,
 }
 
 
@@ -95,7 +79,7 @@ class SigningStateResetPatchTests(unittest.TestCase):
     def test_missing_anchor_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
-            write_fixtures(root, {patch.SHELL_REL: FIXTURE_SHELL.replace("Check Saved Signing State", "changed")})
+            write_fixtures(root, {patch.SETTINGS_REL: FIXTURE_SETTINGS.replace("func nukeSideStore", "func changed")})
             before = read_all(root)
             with self.assertRaises(ValueError):
                 patch.patch_repository(root)
@@ -177,26 +161,18 @@ class SigningStateResetPatchTests(unittest.TestCase):
         self.assertIn("status != errSecSuccess && status != errSecItemNotFound", settings)
         self.assertNotIn('print("wtf', settings)
 
-    def test_signin_reset_is_offered_only_after_a_failed_storage_check(self):
+    def test_developer_reset_leaves_the_upstream_login_shell_untouched(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             write_fixtures(root)
+            shell = root / "LiveContainerSwiftUI/Views/V3UnifiedShell.swift"
+            shell.write_bytes(b"// upstream login")
             patch.patch_repository(root)
-            shell = (root / patch.SHELL_REL).read_text(encoding="utf-8")
-        check = shell[shell.index("    func checkProvisioningStorage() {"):shell.index("    // LC_SIGNING_STATE_RESET_V1\n    var lcCanResetSavedSigningState")]
-        self.assertEqual(check.count("lcSavedSigningStateCheckFailed = !confirmed || provisioningRecoveryRequiresReconciliation"), 2)
-        self.assertIn("lcSavedSigningStateCheckFailed && provisioningRecoveryRequiresReconciliation", shell)
-        self.assertIn("resetEmbeddedSigningState(fullReset: false)", shell)
-        self.assertIn("LCSigningStateResetCopy.failureOutcome(error)", shell)
-        self.assertIn("auth.lcResetSavedSigningState { status.reload() }", shell)
-        # D031 is reported after the re-read, so reconciliation cannot overwrite it.
-        catch = check[check.index("} catch {"):]
-        self.assertLess(catch.index("await reconcile(force: true)"), catch.index("SS-SAVE-D031"))
-        self.assertIn("confirmationDialog(Text(verbatim: LCSigningStateResetCopy.confirmTitle(language))", shell)
-        self.assertIn("lcSigningStateResetContent // LC_SIGNING_STATE_RESET_V1", shell)
-        self.assertIn("let cleared = outcome.complete && confirmed", shell)
-        self.assertIn("重置已保存的签名状态", shell)
-        self.assertIn("重設已儲存的簽署狀態", shell)
+            self.assertEqual(shell.read_bytes(), b"// upstream login")
+            settings = (root / patch.SETTINGS_REL).read_text(encoding="utf-8")
+            self.assertEqual(settings.count(patch.SETTINGS_RESET_COPY), 1)
+            self.assertNotIn("resetEmbeddedSigningState(fullReset: false)", settings)
+            self.assertNotIn("V3AuthStore", settings)
 
 
 BRIDGE_HARNESS = r"""
@@ -322,7 +298,7 @@ class SigningStateResetHostBehaviorTests(unittest.TestCase):
         bridge = patch.BRIDGE_NEW.removeprefix(patch.BRIDGE_OLD)
         source = (BRIDGE_HARNESS.replace("__GUARD__", patch.CONNECT_GUARD)
                   .replace("__RETIRE__", retire).replace("__BRIDGE__", bridge)
-                  .replace("__COPY__", patch.SHELL_STORE_NEW.removesuffix(patch.SHELL_STORE_OLD)))
+                  .replace("__COPY__", patch.SETTINGS_RESET_COPY))
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "bridge.swift"
             binary = Path(root) / "bridge"

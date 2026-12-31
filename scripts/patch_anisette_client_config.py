@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Expose the embedded service's existing Anisette client-header preferences.
+"""Legacy patch retained for comparison only. The IPA uses upstream sign-in.
+
+Expose the embedded service's existing Anisette client-header preferences.
 
 The service binary is retained from the official v6.0.2 IPA. Its exact source
 is SideStore 0493ed8acaa99e52739037f3d1a9009894c13635 (see the official

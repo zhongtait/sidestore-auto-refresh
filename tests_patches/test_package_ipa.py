@@ -5,6 +5,8 @@ import tempfile
 import textwrap
 import unittest
 
+from tests_patches import verify_upstream_signin as signin
+
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/package-ipa.yml"
 COMMIT = "0123456789abcdef" * 2 + "01234567"
@@ -22,6 +24,36 @@ gh() {
     esac
 }
 """
+
+
+class PackagedSignInTests(unittest.TestCase):
+    def test_verify_final_sources_before_xcodebuild(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        apply = workflow.split("- name: Apply sidestore-auto-refresh patches", 1)[1].split("- name: Build Patched", 1)[0]
+        self.assertNotIn("scripts/patch_anisette_", apply)
+        self.assertIn("scripts/patch_signing_state_reset.py", apply)
+        self.assertTrue(apply.rstrip().endswith("-m tests_patches.verify_upstream_signin ../LiveContainer)"))
+        self.assertIn('b"[LC_KEYCHAIN_LOCAL]"', workflow)
+        self.assertIn('assert token not in data', workflow)
+
+    @unittest.skipUnless((WORKFLOW.parents[3] / "LiveContainer/.git").exists(), "Pinned LiveContainer unavailable")
+    def test_upstream_check_catches_login_edits_and_service_hooks(self):
+        owner = WORKFLOW.parents[3] / "LiveContainer"
+        pin = "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34"
+        original = {path: subprocess.check_output(["git", "-C", str(owner), "show", f"{pin}:{path}"], text=True)
+                    for path in (signin.SHELL, signin.SUPPORT, signin.HOOKS, *signin.MODELS)}
+        signin.verify(original, original)
+        for path, anchor in ((signin.SHELL, "struct V3PromptSection: View {"),
+                             (signin.SHELL, "final class V3AuthStore: ObservableObject {"),
+                             (signin.SHELL, "struct V3SignInView: View {"),
+                             (signin.SUPPORT, "public func request(operation: String, target: String")):
+            with self.subTest(anchor=anchor):
+                changed = original[path].replace(anchor, anchor + " /* unexpected */", 1)
+                with self.assertRaisesRegex(ValueError, "Upstream sign-in changed"):
+                    signin.verify(original, {**original, path: changed})
+        with self.assertRaisesRegex(ValueError, "Unexpected fork login patch"):
+            signin.verify(original, {**original, signin.HOOKS: original[signin.HOOKS] +
+                                     "LCPerformRequestedAnisetteClientMaintenance(container);"})
 
 
 class IPAReleaseTests(unittest.TestCase):

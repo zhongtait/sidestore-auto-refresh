@@ -31,8 +31,7 @@ This patch:
 2. SideStore.swift: ``V3ServiceBridge.resetEmbeddedSigningState`` writes the request,
    restarts the service and returns what the new process removed.
 3. LCSettingsView.swift: "Nuke SideStore" uses that reset and reports the outcome.
-4. V3UnifiedShell.swift: after "Check Saved Signing State" fails to clear the hold, the
-   sign-in screen shows its technical details and offers a confirmed reset.
+The login prompt, storage reconciliation and sign-in view stay upstream-owned.
 """
 from __future__ import annotations
 
@@ -43,7 +42,6 @@ MARKER = "LC_SIGNING_STATE_RESET_V1"
 HOOKS_REL = Path("SideStoreSupport/SideStoreHooks.m")
 SIDESTORE_REL = Path("SideStoreSupport/SideStore.swift")
 SETTINGS_REL = Path("LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift")
-SHELL_REL = Path("LiveContainerSwiftUI/Views/V3UnifiedShell.swift")
 
 # --- SideStoreSupport/SideStoreHooks.m (embedded service process) -------------------
 
@@ -582,17 +580,10 @@ SETTINGS_NUKE_NEW = """    func nukeSideStore() async {
     }
 """
 
-# --- LiveContainerSwiftUI/Views/V3UnifiedShell.swift ----------------------------------
-
-SHELL_STORE_OLD = """@MainActor
-final class V3AuthStore: ObservableObject {
-"""
-
-SHELL_STORE_NEW = """// LC_SIGNING_STATE_RESET_V1: copy for the embedded signing-state reset. The host
-// bundle's string catalog does not contain it, so it is selected here and rendered
-// verbatim.
-enum LCSigningStateResetCopy {
-    enum Outcome: Equatable { case cleared, stillBlocked, partial, busy, retirementTimedOut, failed }
+# The developer reset reports its result in Settings. It does not edit the login screen.
+SETTINGS_VIEW = "struct LCSettingsView: View {"
+SETTINGS_RESET_COPY = """private enum LCSigningStateResetCopy {
+    enum Outcome: Equatable { case partial, busy, retirementTimedOut, failed }
 
     private static func pick(_ language: V3AppLanguage, _ english: String,
                              _ simplified: String, _ traditional: String) -> String {
@@ -603,46 +594,8 @@ enum LCSigningStateResetCopy {
         }
     }
 
-    static func explanation(_ language: V3AppLanguage) -> String {
-        pick(language,
-             "Embedded SideStore holds an interrupted account or certificate save that it could not verify, so sign-in stays blocked. Resetting the saved signing state signs embedded SideStore out of its Apple ID and clears the interrupted save records and any pending certificate request. Imported certificates and installed apps are kept. Sign in again afterwards.",
-             "账户或证书保存中断，暂时无法登录。重置会退出 Apple ID，清除中断记录和待处理的证书请求。已导入的证书和已安装的应用会保留。重置后请重新登录。",
-             "帳號或憑證儲存中斷，暫時無法登入。重設會登出 Apple ID，清除中斷記錄和待處理的憑證要求。已匯入的憑證和已安裝的應用程式會保留。重設後請重新登入。")
-    }
-
-    static func button(_ language: V3AppLanguage) -> String {
-        pick(language, "Reset Saved Signing State", "重置已保存的签名状态", "重設已儲存的簽署狀態")
-    }
-
-    static func resetting(_ language: V3AppLanguage) -> String {
-        pick(language, "Resetting...", "正在重置…", "正在重設…")
-    }
-
-    static func confirmTitle(_ language: V3AppLanguage) -> String {
-        pick(language, "Reset saved signing state?", "要重置已保存的签名状态吗？", "要重設已儲存的簽署狀態嗎？")
-    }
-
-    static func confirmMessage(_ language: V3AppLanguage) -> String {
-        pick(language,
-             "Embedded SideStore restarts and signs out of its Apple ID. Interrupted save records and pending certificate requests are discarded. This cannot be undone.",
-             "内置 SideStore 会重新启动并退出 Apple ID，中断的保存记录和待处理的证书请求将被丢弃，且无法撤销。",
-             "內建 SideStore 會重新啟動並登出 Apple ID，中斷的儲存記錄與待處理的憑證請求將被捨棄，且無法復原。")
-    }
-
-    static func confirmAction(_ language: V3AppLanguage) -> String {
-        pick(language, "Reset and Sign Out", "重置并退出登录", "重設並登出")
-    }
-
     static func outcome(_ outcome: Outcome, language: V3AppLanguage) -> String {
         switch outcome {
-        case .cleared:
-            return pick(language, "The saved signing state was reset. You can begin sign-in again.",
-                        "已重置签名状态，现在可以重新开始登录。", "已重設簽署狀態，現在可以重新開始登入。")
-        case .stillBlocked:
-            return pick(language,
-                        "The reset ran, but SideStore still reports unverified saved state. Copy the diagnostics below and report them.",
-                        "已执行重置，但 SideStore 仍报告存在未核对的保存状态。请复制下方的诊断信息反馈。",
-                        "已執行重設，但 SideStore 仍回報有未核對的儲存狀態。請複製下方的診斷資訊回報。")
         case .partial:
             return pick(language,
                         "Some reset steps failed. Saved sign-in or signing data may remain. Check the diagnostics before retrying.",
@@ -698,194 +651,6 @@ enum LCSigningStateResetCopy {
     }
 }
 
-@MainActor
-final class V3AuthStore: ObservableObject {
-"""
-
-SHELL_STORE_STATE_OLD = """    @Published private(set) var checkingProvisioningStorage = false
-"""
-
-SHELL_STORE_STATE_NEW = """    @Published private(set) var checkingProvisioningStorage = false
-    // LC_SIGNING_STATE_RESET_V1: the reset is offered only after the service's own
-    // storage check left its reconciliation hold in place.
-    @Published private(set) var lcSavedSigningStateCheckFailed = false
-    @Published private(set) var lcResettingSigningState = false
-    @Published private(set) var lcSigningStateResetOutcome: LCSigningStateResetCopy.Outcome?
-"""
-
-SHELL_CHECK_OLD = """    func checkProvisioningStorage() {
-        guard canCheckProvisioningStorage || canCheckPendingCertificateRecovery else { return }
-        checkingProvisioningStorage = true
-        Task { @MainActor in
-            defer { checkingProvisioningStorage = false }
-            do {
-                _ = try await V3ServiceBridge.shared.request(operation: "authReconcileStorage")
-                let confirmed = await reconcile(force: true)
-                if confirmed && pendingCertificateRecoveryState == .activationRequired && !provisioningRecoveryRequiresReconciliation {
-                    message = pendingCertificateRecoveryState.guidance
-                } else if confirmed && pendingCertificateRecoveryState == .ready && !provisioningRecoveryRequiresReconciliation {
-                    message = "The pending certificate request still needs attention. If Retry Provisioning is available below, use it to finish signing setup."
-                } else {
-                    message = !confirmed || provisioningRecoveryRequiresReconciliation || pendingCertificateRecoveryState.requiresAttention
-                        ? "Saved signing state is still unverified. Review the account and certificate storage diagnostics before another attempt." + "\\nError ID: SS-SAVE-D030"
-                        : "Saved account state was verified. You can continue setup."
-                }
-            } catch {
-                message = "SideStore could not verify saved account state. Reload status and review the storage diagnostics." + "\\nError ID: SS-SAVE-D031"
-                provisioningTechnical = (error as? CombinedFailure)?.technicalDetails ?? ""
-            }
-        }
-    }
-"""
-
-SHELL_CHECK_NEW = """    func checkProvisioningStorage() {
-        guard canCheckProvisioningStorage || canCheckPendingCertificateRecovery else { return }
-        checkingProvisioningStorage = true
-        lcSigningStateResetOutcome = nil
-        Task { @MainActor in
-            defer { checkingProvisioningStorage = false }
-            do {
-                _ = try await V3ServiceBridge.shared.request(operation: "authReconcileStorage")
-                let confirmed = await reconcile(force: true)
-                if confirmed && pendingCertificateRecoveryState == .activationRequired && !provisioningRecoveryRequiresReconciliation {
-                    message = pendingCertificateRecoveryState.guidance
-                } else if confirmed && pendingCertificateRecoveryState == .ready && !provisioningRecoveryRequiresReconciliation {
-                    message = "The pending certificate request still needs attention. If Retry Provisioning is available below, use it to finish signing setup."
-                } else {
-                    message = !confirmed || provisioningRecoveryRequiresReconciliation || pendingCertificateRecoveryState.requiresAttention
-                        ? "Saved signing state is still unverified. Review the account and certificate storage diagnostics before another attempt." + "\\nError ID: SS-SAVE-D030"
-                        : "Saved account state was verified. You can continue setup."
-                }
-                lcSavedSigningStateCheckFailed = !confirmed || provisioningRecoveryRequiresReconciliation
-            } catch {
-                let technical = (error as? CombinedFailure)?.technicalDetails ?? ""
-                // LC_SIGNING_STATE_RESET_V1: part of the repair may have completed before
-                // the failure, so read the authoritative state again before reporting it.
-                let confirmed = await reconcile(force: true)
-                message = "SideStore could not verify saved account state. Reload status and review the storage diagnostics." + "\\nError ID: SS-SAVE-D031"
-                provisioningTechnical = technical
-                lcSavedSigningStateCheckFailed = !confirmed || provisioningRecoveryRequiresReconciliation
-            }
-        }
-    }
-
-    // LC_SIGNING_STATE_RESET_V1
-    var lcCanResetSavedSigningState: Bool {
-        lcSavedSigningStateCheckFailed && provisioningRecoveryRequiresReconciliation && !lcResettingSigningState &&
-            !checkingProvisioningStorage && !hasSession && !isCancelling && !provisioningRetryBlockedByActiveSession
-    }
-
-    func lcResetSavedSigningState(onFinish: @escaping @MainActor () -> Void = {}) {
-        guard lcCanResetSavedSigningState else { return }
-        lcResettingSigningState = true
-        lcSigningStateResetOutcome = nil
-        Task { @MainActor in
-            defer {
-                lcResettingSigningState = false
-                onFinish()
-            }
-            do {
-                let outcome = try await V3ServiceBridge.shared.resetEmbeddedSigningState(fullReset: false)
-                var confirmed = await reconcile(force: true)
-                if !confirmed {
-                    // The first snapshot can race the restarted service's startup.
-                    try? await Task.sleep(nanoseconds: 700_000_000)
-                    confirmed = await reconcile(force: true)
-                }
-                let cleared = outcome.complete && confirmed && !provisioningRecoveryRequiresReconciliation
-                lcSavedSigningStateCheckFailed = !cleared
-                lcSigningStateResetOutcome = outcome.complete ? (cleared ? .cleared : .stillBlocked) : .partial
-                message = ""
-                provisioningTechnical = cleared ? "" : outcome.technicalSummary
-            } catch {
-                let technical = LCSigningStateResetCopy.technicalDetails(error)
-                _ = await reconcile(force: true)
-                lcSigningStateResetOutcome = LCSigningStateResetCopy.failureOutcome(error)
-                provisioningTechnical = technical
-            }
-        }
-    }
-"""
-
-SHELL_VIEW_STATE_OLD = """    @State private var confirmPendingCertificateActivation = false
-"""
-
-SHELL_VIEW_STATE_NEW = """    @State private var confirmPendingCertificateActivation = false
-    @State private var lcConfirmSigningStateReset = false // LC_SIGNING_STATE_RESET_V1
-"""
-
-SHELL_VIEW_BUTTON_OLD = """        if auth.provisioningRecoveryRequiresReconciliation {
-            Button(LocalizedStringKey(auth.checkingProvisioningStorage ? "Checking Saved State..." : "Check Saved Signing State")) {
-                auth.checkProvisioningStorage()
-            }
-            .disabled(!auth.canCheckProvisioningStorage)
-        }
-"""
-
-SHELL_VIEW_BUTTON_NEW = """        if auth.provisioningRecoveryRequiresReconciliation {
-            Button(LocalizedStringKey(auth.checkingProvisioningStorage ? "Checking Saved State..." : "Check Saved Signing State")) {
-                auth.checkProvisioningStorage()
-            }
-            .disabled(!auth.canCheckProvisioningStorage || auth.lcResettingSigningState)
-        }
-        lcSigningStateResetContent // LC_SIGNING_STATE_RESET_V1
-"""
-
-SHELL_VIEW_CONTENT_OLD = """    @MainActor private func prepareSignIn() async {
-"""
-
-SHELL_VIEW_CONTENT_NEW = """    // LC_SIGNING_STATE_RESET_V1: last resort once the service's own storage check
-    // could not clear its reconciliation hold. Always confirmed explicitly.
-    @ViewBuilder private var lcSigningStateResetContent: some View {
-        let language = V3AppLanguage.resolve(displayLocale.identifier)
-        if let outcome = auth.lcSigningStateResetOutcome {
-            Text(verbatim: LCSigningStateResetCopy.outcome(outcome, language: language))
-                .font(.footnote)
-                .foregroundColor(outcome == .cleared ? .green : .orange)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if auth.lcSavedSigningStateCheckFailed && auth.provisioningRecoveryRequiresReconciliation {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: LCSigningStateResetCopy.explanation(language))
-                    .font(.footnote).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(role: .destructive) {
-                    lcConfirmSigningStateReset = true
-                } label: {
-                    Text(verbatim: auth.lcResettingSigningState
-                        ? LCSigningStateResetCopy.resetting(language) : LCSigningStateResetCopy.button(language))
-                }
-                .disabled(!auth.lcCanResetSavedSigningState)
-                .accessibilityIdentifier("signin.reset-saved-signing-state")
-                .confirmationDialog(Text(verbatim: LCSigningStateResetCopy.confirmTitle(language)),
-                    isPresented: $lcConfirmSigningStateReset, titleVisibility: .visible) {
-                    Button(role: .destructive) {
-                        auth.lcResetSavedSigningState { status.reload() }
-                    } label: {
-                        Text(verbatim: LCSigningStateResetCopy.confirmAction(language))
-                    }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text(verbatim: LCSigningStateResetCopy.confirmMessage(language))
-                }
-            }
-        }
-        if !auth.hasProvisioningProblem && !auth.provisioningTechnical.isEmpty &&
-            (auth.lcSavedSigningStateCheckFailed || auth.lcSigningStateResetOutcome != nil) {
-            DisclosureGroup("Technical details") {
-                Text(auth.provisioningTechnical).environment(\\.layoutDirection, .leftToRight)
-                    .font(.caption2)
-                    .textSelection(.enabled)
-            }
-            Button("Copy Diagnostics") {
-                UIPasteboard.general.string = V3DiagnosticCopy.details(visibleMessage: auth.message,
-                    technical: auth.provisioningTechnical)
-            }
-            .font(.caption)
-        }
-    }
-
-    @MainActor private func prepareSignIn() async {
 """
 
 
@@ -908,18 +673,11 @@ PATCHES = (
         (BRIDGE_OLD, BRIDGE_NEW, "V3ServiceBridge.retireReconciledRefreshService in SideStore.swift"),
     )),
     (SETTINGS_REL, "resetEmbeddedSigningState(fullReset: true)", (
+        (SETTINGS_VIEW, SETTINGS_RESET_COPY + SETTINGS_VIEW, "LCSettingsView declaration"),
         (SETTINGS_IMPORT_OLD, SETTINGS_IMPORT_NEW, "imports in LCSettingsView.swift"),
         (SETTINGS_STATE_OLD, SETTINGS_STATE_NEW, "success alert state in LCSettingsView.swift"),
         (SETTINGS_ALERT_OLD, SETTINGS_ALERT_NEW, "success alert in LCSettingsView.swift"),
         (SETTINGS_NUKE_OLD, SETTINGS_NUKE_NEW, "nukeSideStore in LCSettingsView.swift"),
-    )),
-    (SHELL_REL, "func lcResetSavedSigningState(", (
-        (SHELL_STORE_OLD, SHELL_STORE_NEW, "V3AuthStore declaration in V3UnifiedShell.swift"),
-        (SHELL_STORE_STATE_OLD, SHELL_STORE_STATE_NEW, "V3AuthStore storage-check state in V3UnifiedShell.swift"),
-        (SHELL_CHECK_OLD, SHELL_CHECK_NEW, "V3AuthStore.checkProvisioningStorage in V3UnifiedShell.swift"),
-        (SHELL_VIEW_STATE_OLD, SHELL_VIEW_STATE_NEW, "V3SignInView state in V3UnifiedShell.swift"),
-        (SHELL_VIEW_BUTTON_OLD, SHELL_VIEW_BUTTON_NEW, "Check Saved Signing State button in V3UnifiedShell.swift"),
-        (SHELL_VIEW_CONTENT_OLD, SHELL_VIEW_CONTENT_NEW, "V3SignInView.prepareSignIn in V3UnifiedShell.swift"),
     )),
 )
 
@@ -932,7 +690,7 @@ def patch_repository(target_dir: Path) -> bool:
             raise FileNotFoundError(f"Missing {rel} at {path}")
         text = path.read_text(encoding="utf-8")
         if MARKER in text:
-            if token not in text:
+            if token not in text or (rel == SETTINGS_REL and SETTINGS_RESET_COPY not in text):
                 raise ValueError(f"Previous signing state reset patch in {rel} is partial")
             continue
         for old, new, label in replacements:

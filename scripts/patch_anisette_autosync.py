@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Patch LiveContainerSwiftUI V3UnifiedShell.swift to auto-sync Anisette servers.
+"""Legacy patch retained for comparison only. The IPA uses upstream sign-in.
+
+Patch LiveContainerSwiftUI V3UnifiedShell.swift to auto-sync Anisette servers.
 
 In upstream SideStore, useOnDeviceAnisette defaults to true, so AppDelegate's
 daily boot sync (`if !useOnDeviceAnisette`) never runs on fresh installs, and

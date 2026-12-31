@@ -1,4 +1,4 @@
-"""Run the shipped login provider selection and submission code without Apple IO."""
+"""Run the inactive fork login provider selection and submission code without Apple IO."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -46,7 +46,7 @@ class LoginProviderSelectionTests(unittest.TestCase):
         self.assertTrue(patch.patch_repository(self.root))
         return self.shell_file.read_text(encoding="utf-8")
 
-    def test_selection_patch_applies_to_shipped_shell_and_is_idempotent(self):
+    def test_selection_patch_applies_to_pinned_shell_and_is_idempotent(self):
         shell = self.patched_shell()
         self.assertIn("enum LCAnisetteLoginProviderSelection", shell)
         self.assertIn("lcReconcileDiagnosticProviders(", shell)

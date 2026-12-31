@@ -1,4 +1,4 @@
-"""Run the shipped client metadata parser and service bridge without Apple IO."""
+"""Run the inactive fork client metadata parser and service bridge without Apple IO."""
 from __future__ import annotations
 
 import json

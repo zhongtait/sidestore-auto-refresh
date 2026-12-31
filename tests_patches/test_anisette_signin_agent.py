@@ -1,4 +1,4 @@
-"""Run the shipped SideSign comparison, save and restore against a local service double."""
+"""Run the inactive fork SideSign comparison, save and restore against a local service double."""
 from pathlib import Path
 import shutil
 import subprocess
