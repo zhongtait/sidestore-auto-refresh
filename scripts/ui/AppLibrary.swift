@@ -171,6 +171,7 @@ struct LCAppExpiryInfo: View {
 
 struct V3InstalledAppsSection: View {
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
     var activity = LCRefreshActivity()
@@ -196,14 +197,19 @@ struct V3InstalledAppsSection: View {
                 // The first tick can be the start of this minute, before the snapshot.
                 let now = max(context.date, Date())
                 let progress = refresh.progressTitle(activity)
-                LazyVStack(spacing: 10) {
+                LazyVStack(spacing: 0) {
                     ForEach(apps) { app in
                         LCSideloadedCard(app: app, validity: LCAppValidity(app, now: now, stale: status.isStale),
                             enabled: !status.isStale && activity.canSelectApp &&
                                 refresh.attempt.phase == .idle && status.canRefreshSelectedApp,
                             progress: progress)
+                        if app.id != apps.last?.id {
+                            Divider().padding(.leading, typeSize.isAccessibilitySize ? 16 : 76)
+                        }
                     }
                 }
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemBackground)))
             }
         }
         .padding(.horizontal)
@@ -230,7 +236,7 @@ private struct LCSideloadedCard: View {
 
     var body: some View {
         Group {
-            if #available(iOS 16, *), typeSize < .xLarge {
+            if #available(iOS 16, *), !typeSize.isAccessibilitySize {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         details
@@ -243,9 +249,7 @@ private struct LCSideloadedCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(Color(uiColor: .secondarySystemBackground)))
+        .padding(.vertical, 12).padding(.horizontal, 16)
         .background {
             NavigationLink(isActive: $showRefresh) {
                 V3RefreshDetailView(status: status, initialRoute: LCRefreshRoute(app: app.isHost ? nil : app))
@@ -259,9 +263,9 @@ private struct LCSideloadedCard: View {
     }
 
     private var verticalCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
             details
-            countdown
+            countdown.frame(maxWidth: .infinity, alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
         }
     }
 
@@ -269,16 +273,12 @@ private struct LCSideloadedCard: View {
         NavigationLink(destination: V3SideStoreAppDetail(identifier: app.identifier)) {
             HStack(spacing: 12) {
                 if !typeSize.isAccessibilitySize {
-                    V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 52)
+                    V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 48)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: app.lcDisplayName).font(.headline)
                     if !subtitle.isEmpty {
                         Text(verbatim: subtitle).font(.footnote).modifier(LCDetailText())
-                    }
-                    if let date = app.expirationDate, validity != .unknown, validity != .inactive {
-                        Text(verbatim: language.shortExpiry(LCAppValidity.dateText(date, language: language)))
-                            .font(.footnote).modifier(LCDetailText())
                     }
                 }
                 .lineLimit(nil)
@@ -287,9 +287,17 @@ private struct LCSideloadedCard: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
+            .accessibilityValue(Text(verbatim: spokenExpiration))
         }
         .buttonStyle(.plain)
         .contextMenu { V3AppActions(app: app, openRefresh: { showRefresh = true }) }
+    }
+
+    // The exact date is also shown in the app detail screen. Don't read a
+    // stale timestamp when the visible countdown says the date is unknown.
+    private var spokenExpiration: String {
+        guard let date = app.expirationDate, validity != .unknown, validity != .inactive else { return "" }
+        return language.shortExpiry(LCAppValidity.dateText(date, language: language))
     }
 
     @ViewBuilder private var countdown: some View {
@@ -304,22 +312,18 @@ private struct LCSideloadedCard: View {
                     .foregroundColor(validity == .expired ? .red : .orange)
                     .accessibilityHidden(true)
             }
-            VStack(spacing: 2) {
-                if case .remaining = validity, busy == nil {
-                    Text(verbatim: language.remainingTitle).font(.caption).modifier(LCDetailText())
-                }
-                Text(verbatim: value).font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundColor(.primary)
-            }
-            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: value).font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundColor(.primary).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             if actionable {
-                Image(systemName: "arrow.clockwise").font(.body.weight(.medium)).foregroundColor(.accentColor)
+                Image(systemName: "arrow.clockwise").font(.body.weight(.semibold))
+                    .foregroundColor(.blue)
+                    .frame(minWidth: 32, minHeight: 32)
+                    .background(Circle().fill(Color.blue.opacity(0.09)))
+                    .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, 7).padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(actionable ? Color.accentColor.opacity(0.1) : Color.clear))
+        .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
         if actionable {
             Button { requestRefresh(confirmed: false) } label: { label }
