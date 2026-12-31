@@ -1182,3 +1182,17 @@ Local checks are under `fork_ui_602_layout` in SSA_EVIDENCE.json. On iOS, verify
 at large text sizes, both color schemes, the scoped refresh actions, opening and closing
 result details, and the account path from a portal rejection. Keep main unchanged pending
 device acceptance.
+
+## Expanded account rows and secondary pages on the v6.0.2 test branch
+
+FORK-UI-602-ROWS reached `TEST_VERIFIED`. An expanded Home screenshot showed signing and
+pairing values under the icon column and a split certificate label. The five rows now share
+one adaptive layout. The last update appears below the group. The status and certificate
+rows on secondary pages, library headers and source catalog also adapt to available width.
+Single-app progress no longer displays a batch action label. Server and configuration
+reset actions have separate rows. Login provider controls have distinct touch targets.
+
+Local checks are under `fork_ui_602_rows` in SSA_EVIDENCE.json. On iOS, expand the group,
+check each destination, verify long values at larger text sizes and check VoiceOver reading
+order. Confirm that the selected-app screen shows only progress during a refresh. Keep main
+unchanged until the owner accepts the test build.
