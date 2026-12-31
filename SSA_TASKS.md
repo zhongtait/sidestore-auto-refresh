@@ -969,3 +969,9 @@ Acceptance record: .audit\supervisor\acceptance.json (10 task record(s))
 | T09 | Simbox feasibility | not-established | durable record: not-established; No qualification was attempted; nothing is claimed. |
 | T10 | Spotify provisioning remediation | verified | device record: PHYSICAL_DEVICE_VERIFIED; Owner-confirmed on 0f68f92 (builder 514f9493598f05e4fafcd07b51fdd6d0179e13d0) (candidate 0f68f92c); Does not establish every Spotify configuration. |
 <!-- ssa-supervisor-delivery:end -->
+
+## Fork UI regression checks
+
+| ID | Component | Task | State | Scope |
+|---|---|---|---|---|
+| FORK-UI-602 | Dashboard patch | Check refresh feedback, expiry, history, certificates and settings against the v6.0.2 source | TEST_VERIFIED | Local tests only. The patched IPA still needs device checks. |

@@ -2312,6 +2312,21 @@
       "interpretation": "The server no longer takes the saved Remote Mac identity of this device. The reset helped there. For #91 the same cause is likely, and there is no answer yet."
     }
   ],
+  "fork_ui_602": {
+    "task": "FORK-UI-602",
+    "repository": "zhongtait/sidestore-auto-refresh",
+    "branch": "rebase/upstream-v6.0.2",
+    "source_commit": "6a12d8ec5883697d7e346503e7a194549e9df4df",
+    "livecontainer_commit": "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34",
+    "state": "TEST_VERIFIED",
+    "local_checks": [
+      {"command": "python3 -B -m unittest discover -s tests_patches -p 'test_*.py' -v", "passed": 112, "skipped": 0},
+      {"command": "python3 -B ci/contracts/integrity/verify.py", "reviewed_files": 255},
+      {"command": "python3 -B -m unittest discover -s tests/ci/integrity -p 'test_*.py'", "passed": 11},
+      {"command": "python3 -B -m unittest tests.test_documentation", "passed": 6}
+    ],
+    "scope": "Local patch, Swift harness, integrity and documentation checks. Device layout, interaction and renewal still need validation on the patched IPA."
+  },
   "limitations": [
     "Native builds and the experimental IPA are produced by GitHub CI, not on this Windows host; the final-head run 48185026974 succeeded and its IPA was validated.",
     "Windows-only suite failures are host limitations, not product regressions.",

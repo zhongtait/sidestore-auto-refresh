@@ -1159,3 +1159,14 @@ Component branches: NRG-Wardog/LiveContainer `fix/ssa-ui-feedback-diagnostics`
 - RELEASE_READY: by the owner's decision, not because every gate is met. The night is missing.
 - Next: the evening, the night and the morning of the plan in SSA_OWNER_ACCEPTANCE.md. Never reported
   from a device: a refresh that starts by itself in the background.
+
+## Fork UI regression checks for v6.0.2
+
+FORK-UI-602 reached `TEST_VERIFIED` on the fork's test branch. The local suite checks that a
+verified batch temporarily replaces the action, an open details sheet retains its result,
+and a skipped or unverified batch remains visible for review. It also checks that only a
+correlated certificate-list rejection with HTTP 401 recommends signing in again.
+
+The commands and scope are under `fork_ui_602` in SSA_EVIDENCE.json. On a device, check the
+three-second transition, the detail sheet after the button returns, large text, dark mode,
+VoiceOver, and cancelling sign-out. No upstream acceptance record changes.
