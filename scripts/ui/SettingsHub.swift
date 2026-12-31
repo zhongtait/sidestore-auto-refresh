@@ -81,7 +81,20 @@ extension V3AppLanguage {
         default: return nil
         }
     }
-    func scheduleDescription(_ frequency: String, deadline: Date?) -> String {
+    func homeDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: rawValue)
+        formatter.calendar = .autoupdatingCurrent
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        return formatter.string(from: date)
+    }
+    func recentVerification(_ time: String) -> String {
+        copy("Verified \(time)", "上次验证 \(time)", "上次驗證 \(time)", "אומת \(time)", "Проверено \(time)")
+    }
+    func scheduleDescription(_ frequency: String, deadline: Date?, compact: Bool = false) -> String {
         let key: String
         switch frequency {
         case "daily": key = "Daily"
@@ -91,6 +104,7 @@ extension V3AppLanguage {
         }
         let summary = ui(key)
         guard let deadline, deadline > Date(), deadline < .distantFuture else { return summary }
+        if compact { return summary + " · " + homeDate(deadline) }
         let time = LCAppValidity.dateText(deadline, language: self)
         return nextSchedule(summary, time: time)
     }
@@ -467,25 +481,7 @@ private extension LCSettingsView {
     }
 
     func row(_ title: Text, icon: String, color: Color, value: String? = nil) -> some View {
-        HStack(spacing: 12) {
-            if !settingsTypeSize.isAccessibilitySize {
-                Image(systemName: icon)
-                    .font(.body.weight(.medium))
-                    .frame(minWidth: 28)
-                    .foregroundColor(color)
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                title.foregroundColor(.primary)
-                if let value {
-                    Text(verbatim: value).font(.footnote).foregroundColor(.secondary)
-                }
-            }
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
+        LCListRow(title: title, icon: icon, color: color, value: value)
     }
 
     // Keep these buttons in the Form that owns the alerts and file importer.

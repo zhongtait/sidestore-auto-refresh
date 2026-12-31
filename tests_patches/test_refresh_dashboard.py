@@ -161,6 +161,33 @@ class RefreshDashboardTests(unittest.TestCase):
             subprocess.run(["swiftc", "-frontend", "-parse", *(str(self.root / p) for p in (*VIEWS, dashboard.SHARED))],
                            check=True, timeout=60)
 
+    def test_home_keeps_the_app_identity_and_time_together_at_narrow_widths(self):
+        dashboard.patch_repository(self.root)
+        shell, _, settings, _ = self.views()
+        home = declaration(shell, "private struct V3HomeView:")
+        headline = declaration(shell, "private struct LCExpiryHeadline:")
+        self.assertIn("!status.isStale, let expiry = LCAppExpiry.earliest", headline)
+        self.assertIn("V3InstalledAppIcon(identifier: expiry.app.identifier, version: expiry.app.version", headline)
+        self.assertIn("status.installedApps.count > 1", headline)
+        self.assertIn("if validity.urgent", headline)
+        self.assertIn("!typeSize.isAccessibilitySize", headline)
+        self.assertIn("@ScaledMetric(relativeTo: .largeTitle)", headline)
+        self.assertIn("seconds >= 60", headline)
+        self.assertIn("text.characters[index].isNumber", headline)
+        self.assertNotIn(".minimumScaleFactor", headline)
+        self.assertNotIn(".lineLimit(1)", headline)
+        row = declaration(shell, "struct LCListRow:")
+        self.assertIn("ViewThatFits(in: .horizontal)", row)
+        self.assertIn("stacked(detail)", row)
+        self.assertIn("spokenValue ?? value", row)
+        self.assertIn(".accessibilityElement(children: .combine)", row)
+        for owner in (declaration(home, "private func refreshLink("), declaration(home, "private func shortcut("),
+                      declaration(settings, "func row(_ title:")):
+            self.assertIn("LCListRow(", owner)
+        self.assertNotIn("Divider()", declaration(home, "private var shortcuts:"))
+        self.assertIn("status.isStale ? nil : status.installedAppCount", home)
+        self.assertIn("if showSources", declaration(home, "private var shortcuts:"))
+
     def test_verified_feedback_is_separate_from_warnings_and_preserves_details(self):
         dashboard.patch_repository(self.root)
         shell = self.views()[0]
@@ -174,6 +201,11 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn('language.ui("Refresh verified")', verified)
         self.assertIn("V3RefreshResultText.spokenCounts", verified)
         self.assertIn("resultDetails = refresh.resultDetails()", verified)
+        self.assertNotIn(".background(", verified)
+        self.assertIn("minHeight: 52", verified)
+        activity = declaration(declaration(button, "else if showsBatchAction {"), "if busy {")
+        self.assertIn("buttonLabel", activity)
+        self.assertNotIn("Button(action: start)", activity)
         self.assertNotIn("LCProblemCard", verified)
         self.assertIn(verified + " else if refresh.isTerminal && !refresh.showsVerifiedSuccess {", feedback)
         warning = declaration(feedback, "else if refresh.isTerminal && !refresh.showsVerifiedSuccess {")
@@ -269,11 +301,13 @@ class RefreshDashboardTests(unittest.TestCase):
 
     def test_rejects_older_dashboard_without_adding_a_tab(self):
         path = self.root / dashboard.SHELL
-        path.write_text(path.read_text() + "\n// LC_REFRESH_DASHBOARD_V1\n")
-        before = self.views()
-        with self.assertRaisesRegex(ValueError, "Partial or outdated"):
-            dashboard.patch_repository(self.root)
-        self.assertEqual(self.views(), before)
+        original = path.read_text()
+        for version in (1, 4):
+            path.write_text(original + f"\n// LC_REFRESH_DASHBOARD_V{version}\n")
+            before = self.views()
+            with self.assertRaisesRegex(ValueError, "Partial or outdated"):
+                dashboard.patch_repository(self.root)
+            self.assertEqual(self.views(), before)
         self.assertEqual((self.root / dashboard.SHARED).read_text(), self.original[dashboard.SHARED])
 
     def test_app_library_keeps_hidden_app_protection_and_install_actions(self):
@@ -405,7 +439,8 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("await nukeSideStore()", developer)
         self.assertIn("@Environment(\\.accessibilityReduceTransparency)", settings)
         self.assertNotIn("LinearGradient", declaration(settings, "var accountLink:"))
-        self.assertIn("minHeight: 44", declaration(settings, "func row(_ title:"))
+        self.assertIn("LCListRow(", declaration(settings, "func row(_ title:"))
+        self.assertIn("minHeight: 44", declaration(shell, "struct LCListRow:"))
         account = declaration(shell, "struct V3AccountSettings:")
         self.assertIn("if !status.isStale, status.activeCertificatePresent", account)
         self.assertNotIn(".lineLimit(1)", declaration(account, "case .account:\n            Section {"))
@@ -491,6 +526,7 @@ class RefreshDashboardTests(unittest.TestCase):
                           + declaration(settings, "extension V3AppLanguage {") + "\n"
                           + declaration(settings, "private extension V3AppLanguage") + "\n"
                           + declaration(shell, "private struct LCAppExpiry") + "\n"
+                          + declaration(shell, "private struct LCHomeValue") + "\n"
                           + ACCOUNT_HARNESS.replace("/*warning*/", declaration(settings, "private var certificateWarning:"))
                           + HARNESS.replace("/*summary*/", declaration(shell, "private var scheduleSummary:")),
                           encoding="utf-8")
@@ -640,6 +676,9 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         precondition(LCAppExpiry.earliest(in: apps)?.name == "active")
         apps.append(.init(name: "expired", isActive: true, expirationDate: past))
         precondition(LCAppExpiry.earliest(in: apps)?.name == "expired")
+        let first = V3SideStoreApp(name: "same", isActive: true, expirationDate: future, bundleID: "first")
+        let second = V3SideStoreApp(name: "same", isActive: true, expirationDate: past, bundleID: "second")
+        precondition(LCAppExpiry.earliest(in: [first, second])?.app.bundleID == "second")
         precondition(LCAppValidity.remaining(59).title(.simplifiedChinese) == "不足 1 分钟")
         precondition(LCAppValidity(expiration: Date(timeIntervalSinceReferenceDate: 1e100), now: Date()) == .unknown)
         precondition(LCAppValidity.remaining(60).title(.simplifiedChinese) == "1 分钟")
@@ -710,26 +749,43 @@ enum V3SharedRefreshStore { static var isAvailable = true }
             precondition(!title.contains("SS-PAIR") && !title.isEmpty)
             for (frequency, key) in [("daily", "Daily"), ("weekly", "Weekly"), ("interval", "Every six hours")] {
                 screen.frequency = frequency
-                let text = screen.scheduleSummary
+                let summary = screen.scheduleSummary
+                let text = summary.spoken
+                precondition(summary.text.contains(V3Localization.string(key, language: language)))
+                precondition(summary.text.contains(language.homeDate(future)))
+                precondition(!summary.text.contains(V3Localization.string("Automatic Refresh", language: language)))
                 precondition(text.contains(V3Localization.string("Automatic Refresh", language: language)))
                 precondition(text.contains(V3Localization.string(key, language: language)))
                 precondition(text.contains(V3Localization.date(future, date: .abbreviated,
                     time: .shortened, language: language)), "Missing schedule translation: \(text)")
             }
+            let recent = LCHomeValue.lastVerified(past, language: language)
+            precondition(recent.text == language.recentVerification(language.homeDate(past)))
+            precondition(recent.spoken == language.lastVerified(formatted))
+            for absent in [nil, Date.distantPast, Date.distantFuture, Date(timeIntervalSinceReferenceDate: .nan)] {
+                let empty = LCHomeValue.lastVerified(absent, language: language)
+                precondition(empty.text == language.ui("Last verified refresh: none") && empty.spoken == empty.text)
+            }
         }
         screen.dateLocale = Locale(identifier: "en")
         defaults.set(true, forKey: "liveContainerAutoRefreshHostHandoff")
-        precondition(screen.scheduleSummary == "Host Refresh Awaiting Relaunch")
+        precondition(screen.scheduleSummary.text == "Host Refresh Awaiting Relaunch")
+        precondition(screen.scheduleSummary.spoken == screen.scheduleSummary.text)
         defaults.set(false, forKey: "liveContainerAutoRefreshHostHandoff")
         defaults.set(true, forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty")
-        precondition(screen.scheduleSummary == "Automatic refresh needs checking")
+        precondition(screen.scheduleSummary.text == "Automatic refresh needs checking")
         defaults.set(false, forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty")
+        defaults.set("previous", forKey: "liveContainerAutoRefreshUncertainMutationRunID")
+        precondition(screen.scheduleSummary.spoken == "Automatic refresh needs checking")
+        defaults.removeObject(forKey: "liveContainerAutoRefreshUncertainMutationRunID")
         defaults.set(past, forKey: "liveContainerAutoRefreshTargetDeadline")
-        precondition(screen.scheduleSummary == "Automatic Refresh · Every six hours")
+        precondition(screen.scheduleSummary.spoken == "Automatic Refresh · Every six hours")
+        precondition(screen.scheduleSummary.text == "Every six hours")
         screen.enabled = false
-        precondition(screen.scheduleSummary == "Scheduled refresh disabled")
+        precondition(screen.scheduleSummary.text == "Scheduled refresh disabled")
         V3SharedRefreshStore.isAvailable = false
-        precondition(screen.scheduleSummary == "Scheduled Refresh Unavailable")
+        precondition(screen.scheduleSummary.text == "Scheduled Refresh Unavailable")
+        precondition(LCHomeValue.lastVerified(past, language: .english).text == "Not available")
     }
 }
 '''

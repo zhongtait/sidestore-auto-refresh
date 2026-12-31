@@ -12,7 +12,7 @@ import sys
 from textwrap import dedent, indent
 
 
-MARKER = "LC_REFRESH_DASHBOARD_V4"
+MARKER = "LC_REFRESH_DASHBOARD_V5"
 VIEWS = Path("LiveContainerSwiftUI/Views")
 SHARED = VIEWS.parent / "Utilities/Shared.swift"
 MULTITASK = Path("MultitaskSupport/AppSceneViewController.m")
@@ -668,7 +668,7 @@ def patch_settings(settings: str, home: str) -> str:
             + "\n" + hub + "\n" + INTERFACE_COPY.read_text(encoding="utf-8"))
 
 
-REFRESH_SECTIONS = r'''            // LC_REFRESH_DASHBOARD_V4
+REFRESH_SECTIONS = r'''            // LC_REFRESH_DASHBOARD_V5
             Section {
                 lastResult
                 refreshAction

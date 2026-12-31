@@ -1,4 +1,4 @@
-// LC_REFRESH_DASHBOARD_V4
+// LC_REFRESH_DASHBOARD_V5
 // Inserted into V3UnifiedShell.swift alongside the original setup policy and account links.
 private extension V3UnifiedTabs {
     // Recovery actions and the Apps URL handler can also request the Sources tab.
@@ -81,7 +81,7 @@ struct LCScheduleDiagnostics: View {
                     (strategy == "native_without_alarmkit" ? "Standard" : "Limited")
                 Text(verbatim: V3Localization.format("Protection: %@", language.ui(protection), language: language))
                     .font(.footnote)
-                    Text(verbatim: language.catchUpHint).font(.footnote).modifier(LCDetailText())
+                Text(verbatim: language.catchUpHint).font(.footnote).modifier(LCDetailText())
                 if let snapshot {
                     if !snapshot.backgroundAvailable {
                         Label {
@@ -112,72 +112,175 @@ struct LCScheduleDiagnostics: View {
 }
 
 private struct LCAppExpiry {
-    let name: String
+    let app: V3SideStoreApp
     let date: Date
+    var name: String { app.lcDisplayName }
 
     static func earliest(in apps: [V3SideStoreApp]) -> Self? {
         apps.lazy.compactMap { app -> Self? in
             guard let date = LCAppValidity.expiration(of: app, stale: false) else { return nil }
-            return Self(name: app.lcDisplayName, date: date)
+            return Self(app: app, date: date)
         }.min { $0.date < $1.date }
     }
 }
 
 private struct LCExpiryHeadline: View {
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var status: V3SideStoreStatusStore
+    @ScaledMetric(relativeTo: .largeTitle) private var numeralSize: CGFloat = 48
     let placeholder: String
 
     var body: some View {
         TimelineView(.everyMinute) { context in
+            let language = V3AppLanguage.resolve(locale.identifier)
             if !status.isStale, let expiry = LCAppExpiry.earliest(in: status.installedApps) {
-                let language = V3AppLanguage.resolve(locale.identifier)
                 let validity = LCAppValidity(expiration: expiry.date, now: max(context.date, Date()))
-                VStack(alignment: .leading, spacing: 6) {
-                    heading(validity)
-                    Text(verbatim: validity.title(language))
-                        .font(.system(.largeTitle, design: .rounded).bold().monospacedDigit())
-                    let name = Text(verbatim: expiry.name).font(.headline)
-                    let date = Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiry.date, language: language)))
-                        .font(.subheadline).modifier(LCDetailText())
-                    if #available(iOS 16, *) {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                name.fixedSize()
-                                Spacer(minLength: 0)
-                                date.fixedSize()
-                            }
-                            VStack(alignment: .leading, spacing: 3) { name; date }
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if !typeSize.isAccessibilitySize {
+                            V3InstalledAppIcon(identifier: expiry.app.identifier, version: expiry.app.version, size: 30)
                         }
-                    } else {
-                        VStack(alignment: .leading, spacing: 3) { name; date }
+                        VStack(alignment: .leading, spacing: 2) {
+                            if status.installedApps.count > 1 {
+                                Text(verbatim: language.nextExpiryTitle).font(.footnote).modifier(LCDetailText())
+                            }
+                            Text(verbatim: expiry.name).font(.headline)
+                        }
+                        Image(systemName: "chevron.forward").font(.caption.bold())
+                            .foregroundColor(.secondary).accessibilityHidden(true)
                     }
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if validity.urgent {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.title2)
+                                .foregroundColor(validity == .expired ? .red : .orange)
+                                .accessibilityHidden(true)
+                        }
+                        countdown(validity, language: language)
+                    }
+                    Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiry.date, language: language)))
+                        .font(.subheadline).modifier(LCDetailText())
                 }
+                .multilineTextAlignment(.center)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
             } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    heading(.unknown)
-                    Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui(placeholder)).font(.title3.weight(.semibold))
+                VStack(spacing: 12) {
+                    if status.loading {
+                        ProgressView().accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "app.dashed").font(.largeTitle).foregroundColor(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Text(verbatim: language.ui(placeholder)).font(.headline)
                 }
+                .multilineTextAlignment(.center)
+                .padding(.vertical, 16)
                 .accessibilityElement(children: .combine)
             }
         }
     }
 
-    private func heading(_ validity: LCAppValidity) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: validity.urgent ? "exclamationmark.triangle.fill" : "calendar.badge.clock")
-                .foregroundColor(validity == .expired ? .red : (validity.urgent ? .orange : .secondary))
-                .accessibilityHidden(true)
-            Text(verbatim: V3AppLanguage.resolve(locale.identifier).nextExpiryTitle)
-                .modifier(LCDetailText())
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.forward").font(.caption.bold())
-                .foregroundColor(.secondary).accessibilityHidden(true)
+    @ViewBuilder private func countdown(_ validity: LCAppValidity, language: V3AppLanguage) -> some View {
+        let title = validity.title(language)
+        let plain = Text(verbatim: title).font(.system(.title, design: .rounded).bold().monospacedDigit())
+        if #available(iOS 16, *), !typeSize.isAccessibilitySize,
+           case .remaining(let seconds) = validity, seconds >= 60 {
+            ViewThatFits(in: .horizontal) {
+                Text(emphasizingDigits(in: title)).font(.title3.weight(.medium)).fixedSize()
+                plain
+            }
+        } else {
+            plain
         }
-        .font(.subheadline.weight(.medium))
+    }
+
+    // Preserve localized unit order, numeral shapes, spaces and direction marks.
+    private func emphasizingDigits(in title: String) -> AttributedString {
+        var text = AttributedString(title)
+        let font = Font.system(size: numeralSize, weight: .semibold, design: .rounded).monospacedDigit()
+        for index in text.characters.indices where text.characters[index].isNumber {
+            text[index..<text.characters.index(after: index)].font = font
+        }
+        return text
+    }
+}
+
+// A concise value in the list, with the complete date and context for VoiceOver.
+private struct LCHomeValue {
+    let text: String
+    let spoken: String
+
+    init(_ text: String, spoken: String? = nil) {
+        self.text = text
+        self.spoken = spoken ?? text
+    }
+
+    static func lastVerified(_ date: Date?, language: V3AppLanguage) -> Self {
+        guard V3SharedRefreshStore.isAvailable else { return Self(V3Localization.string("Not available", language: language)) }
+        guard let date, date > .distantPast, date < .distantFuture else {
+            return Self(language.ui("Last verified refresh: none"))
+        }
+        return Self(language.recentVerification(language.homeDate(date)),
+                    spoken: language.lastVerified(LCAppValidity.dateText(date, language: language)))
+    }
+}
+
+// Settings and Home share the same columns. A long value gets its own line.
+struct LCListRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: Text
+    let icon: String
+    var color: Color = .accentColor
+    var value: String? = nil
+    var spokenValue: String? = nil
+    var showsChevron = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: icon).font(.body.weight(.medium))
+                    .frame(width: 24).foregroundColor(color).accessibilityHidden(true)
+            }
+            if let value {
+                let detail = Text(verbatim: value).modifier(LCDetailText())
+                    .accessibilityLabel(Text(verbatim: spokenValue ?? value))
+                if #available(iOS 16, *), !typeSize.isAccessibilitySize {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            title.fixedSize()
+                            Spacer(minLength: 0)
+                            detail.font(.subheadline).fixedSize()
+                        }
+                        stacked(detail)
+                    }
+                } else {
+                    stacked(detail)
+                }
+            } else {
+                title.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if showsChevron {
+                Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary).accessibilityHidden(true)
+            }
+        }
+        .lineLimit(nil)
+        .multilineTextAlignment(.leading)
+        .foregroundColor(.primary)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func stacked(_ detail: some View) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            title
+            detail.font(.subheadline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -185,7 +288,6 @@ private struct V3HomeView: View {
     let showSources: Bool
     let openApps: (LCAppScope) -> Void
     @Environment(\.locale) private var dateLocale
-    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var sharedModel: SharedModel
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
@@ -206,6 +308,9 @@ private struct V3HomeView: View {
                     V3StartupDiagnosisCard(diagnosis: diagnosis)
                 }
                 Section { overview }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
+                    .listRowSeparator(.hidden)
                 Section {
                     refreshLinks
                     if !refreshing && !refresh.isTerminal && !activity.uncertain && !status.refreshPrerequisite.blocksRefresh {
@@ -232,11 +337,7 @@ private struct V3HomeView: View {
                        let step = Self.completionInputs(status: status, defaults: defaults).outstanding().first {
                         setupButton(step)
                     }
-                    if typeSize.isAccessibilitySize {
-                        VStack { shortcuts }
-                    } else {
-                        HStack(alignment: .top, spacing: 0) { shortcuts }
-                    }
+                    shortcuts
                 }
                 Section {
                     if status.isStale && !refreshing && !status.loading {
@@ -250,12 +351,13 @@ private struct V3HomeView: View {
                             Text(verbatim: V3Localization.format("Status last updated %@",
                                 V3Localization.date(date, date: .abbreviated, time: .shortened, language: language),
                                 language: language))
-                                .font(.caption).foregroundColor(.secondary)
+                                .font(.footnote).modifier(LCDetailText())
                         }
                         accountLinks
                     } label: {
-                        Label("Account and Signing", systemImage: "person.crop.circle")
+                        LCListRow(title: Text("Account and Signing"), icon: "person.crop.circle")
                     }
+                    .listRowInsets(rowInsets)
                 }
             }
             .listStyle(.insetGrouped)
@@ -287,50 +389,42 @@ private struct V3HomeView: View {
     }
 
     private var overview: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 20) {
             Button { openApps(.sideloaded) } label: {
                 LCExpiryHeadline(placeholder: expiryPlaceholder)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint(Text("Sideloaded"))
             V3RefreshAllButton()
                 .buttonStyle(.borderless)
+                .frame(maxWidth: 420)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("LC_HOME_REFRESH_OVERVIEW")
     }
 
     @ViewBuilder private var refreshLinks: some View {
-        refreshLink("Schedule", icon: "clock", page: .schedule) {
-            TimelineView(.everyMinute) { _ in Text(verbatim: scheduleSummary) }
-        }
-        refreshLink("History", icon: "clock.arrow.circlepath", page: .history) {
-            LCLastVerifiedRefresh(date: defaults.object(forKey: "liveContainerAutoRefreshLastSuccessfulRefresh") as? Date)
-        }
+        refreshLink("Schedule", icon: "calendar", page: .schedule)
+        refreshLink("History", icon: "clock.arrow.circlepath", page: .history)
     }
 
-    private func refreshLink<Detail: View>(_ title: String, icon: String, page: LCRefreshRoute.Page,
-                                           @ViewBuilder detail: () -> Detail) -> some View {
+    private var rowInsets: EdgeInsets { EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16) }
+
+    private func refreshLink(_ title: String, icon: String, page: LCRefreshRoute.Page) -> some View {
         Button { status.openRefresh(on: sharedModel, page: page) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon).foregroundColor(.accentColor)
-                    .frame(width: 24).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    V3LocalizedText(title).font(.body.weight(.medium))
-                    detail().font(.footnote).modifier(LCDetailText())
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward").font(.caption.bold())
-                    .foregroundColor(.secondary).accessibilityHidden(true)
+            TimelineView(.everyMinute) { _ in
+                let language = V3AppLanguage.resolve(dateLocale.identifier)
+                let value = page == .schedule ? scheduleSummary : LCHomeValue.lastVerified(
+                    defaults.object(forKey: "liveContainerAutoRefreshLastSuccessfulRefresh") as? Date, language: language)
+                LCListRow(title: Text(verbatim: language.ui(title)), icon: icon, value: value.text,
+                          spokenValue: value.spoken, showsChevron: true)
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
+        .listRowInsets(rowInsets)
     }
 
     private var expiryPlaceholder: String {
@@ -340,19 +434,19 @@ private struct V3HomeView: View {
         return status.installedApps.isEmpty ? "No sideloaded apps" : "Not available"
     }
 
-    private var scheduleSummary: String {
+    private var scheduleSummary: LCHomeValue {
         let language = V3AppLanguage.resolve(dateLocale.identifier)
-        guard V3SharedRefreshStore.isAvailable else { return language.ui("Scheduled Refresh Unavailable") }
-        guard enabled else { return language.ui("Scheduled refresh disabled") }
+        guard V3SharedRefreshStore.isAvailable else { return LCHomeValue(language.ui("Scheduled Refresh Unavailable")) }
+        guard enabled else { return LCHomeValue(language.ui("Scheduled refresh disabled")) }
         if defaults.bool(forKey: "liveContainerAutoRefreshHostHandoff") ||
-            refreshState == "HOST_REFRESH_AWAITING_RELAUNCH" { return language.ui("Host Refresh Awaiting Relaunch") }
+            refreshState == "HOST_REFRESH_AWAITING_RELAUNCH" { return LCHomeValue(language.ui("Host Refresh Awaiting Relaunch")) }
         if defaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID") != nil ||
             defaults.bool(forKey: "liveContainerAutoRefreshManualOnlyAfterUncertainty") {
-            return language.ui("Automatic refresh needs checking")
+            return LCHomeValue(language.ui("Automatic refresh needs checking"))
         }
-        let schedule = language.scheduleDescription(frequency,
-            deadline: defaults.object(forKey: "liveContainerAutoRefreshTargetDeadline") as? Date)
-        return language.ui("Automatic Refresh") + " · " + schedule
+        let deadline = defaults.object(forKey: "liveContainerAutoRefreshTargetDeadline") as? Date
+        return LCHomeValue(language.scheduleDescription(frequency, deadline: deadline, compact: true),
+            spoken: language.ui("Automatic Refresh") + " · " + language.scheduleDescription(frequency, deadline: deadline))
     }
 
     private func setupButton(_ step: V3SetupOutstandingItem) -> some View {
@@ -380,36 +474,20 @@ private struct V3HomeView: View {
     }
 
     @ViewBuilder private var shortcuts: some View {
-        shortcut("Guests", icon: "square.stack.3d.up.fill", count: sharedModel.apps.count) { openApps(.guests) }
-        Divider()
         shortcut("Sideloaded", icon: "app.badge", count: status.isStale ? nil : status.installedAppCount) { openApps(.sideloaded) }
+        shortcut("Guests", icon: "square.stack.3d.up", count: sharedModel.apps.count) { openApps(.guests) }
         if showSources {
-            Divider()
-            shortcut("Sources", icon: "books.vertical.fill", count: status.isStale ? nil : status.sources.count) { sharedModel.selectedTab = .sources }
+            shortcut("Sources", icon: "books.vertical", count: status.isStale ? nil : status.sources.count) { sharedModel.selectedTab = .sources }
         }
     }
 
     private func shortcut(_ title: String, icon: String, count: Int?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                HStack(spacing: 6) {
-                    if !typeSize.isAccessibilitySize {
-                        Image(systemName: icon).font(.subheadline).accessibilityHidden(true)
-                    }
-                    if let count {
-                        Text(verbatim: String(count)).font(.system(.title2, design: .rounded).bold())
-                    } else {
-                        Text(verbatim: "—").accessibilityLabel(Text("Unknown"))
-                    }
-                }
-                .foregroundColor(.accentColor)
-                V3LocalizedText(title).font(.caption).modifier(LCDetailText())
-            }
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .top)
-            .contentShape(Rectangle())
+            let language = V3AppLanguage.resolve(dateLocale.identifier)
+            LCListRow(title: Text(verbatim: language.ui(title)), icon: icon, value: count.map { String($0) } ?? "—",
+                      spokenValue: count == nil ? language.ui("Unknown") : nil, showsChevron: true)
         }
         .buttonStyle(.plain)
+        .listRowInsets(rowInsets)
     }
 }

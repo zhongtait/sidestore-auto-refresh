@@ -164,6 +164,8 @@ final class LCManualRefresh: ObservableObject {
 struct V3RefreshAllButton: View {
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
     var activity = LCRefreshActivity()
@@ -179,6 +181,16 @@ struct V3RefreshAllButton: View {
     var route: LCRefreshRoute? = nil
 
     private var language: V3AppLanguage { .resolve(locale.identifier) }
+    // The retained app accent is too light behind a white title. Keep the
+    // stronger blue local to prominent refresh actions, including single-app.
+    private var actionBlue: Color {
+        if contrast == .increased { return Color(red: 6/255, green: 76/255, blue: 159/255) }
+        return scheme == .dark ? Color(red: 11/255, green: 106/255, blue: 221/255)
+                               : Color(red: 0, green: 100/255, blue: 212/255)
+    }
+    private var compactHomeAction: Bool {
+        route == nil && !typeSize.isAccessibilitySize && !activity.uncertain
+    }
     private var busy: Bool { refresh.isBusy || activity.running }
     private var progress: String? { refresh.progressTitle(activity) }
     private var showsBatchAction: Bool {
@@ -205,13 +217,22 @@ struct V3RefreshAllButton: View {
                     }
                 }
             } else if showsBatchAction {
-                Button(action: start) {
+                if busy {
                     buttonLabel.font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .accessibilityElement(children: .combine)
+                } else {
+                    Button(action: start) {
+                        buttonLabel.font(.headline)
+                            .frame(minWidth: 126, maxWidth: compactHomeAction ? nil : .infinity, minHeight: 26)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .tint(actionBlue)
+                    .disabled(!canStart)
+                    .frame(maxWidth: .infinity, minHeight: 52)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(!canStart)
             }
             if let steps = refresh.steps, refresh.isBusy, !refresh.attempt.monitorExpired {
                 V3OperationStepList(steps: steps, state: "working",
@@ -350,7 +371,9 @@ struct V3RefreshAllButton: View {
             }
             .accessibilityLabel(Text(verbatim: V3Localization.format("Refresh %@", app.lcDisplayName, language: language)))
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
             .controlSize(.large)
+            .tint(actionBlue)
             .disabled(current?.isActive != true || !status.canRefreshSelectedApp ||
                       !activity.canSelectApp || refresh.attempt.phase != .idle)
         }
@@ -395,11 +418,11 @@ struct V3RefreshAllButton: View {
                     Text(verbatim: language.ui("Refresh verified") + count)
                         .font(.headline.monospacedDigit()).foregroundColor(.primary)
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    Image(systemName: "info.circle").foregroundColor(.accentColor)
+                    Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary).accessibilityHidden(true)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.green.opacity(0.12)))
+                .frame(maxWidth: .infinity, minHeight: 52)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

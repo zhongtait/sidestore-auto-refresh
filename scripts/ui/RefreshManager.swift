@@ -19,22 +19,6 @@ struct LCRefreshRoute {
     }
 }
 
-struct LCLastVerifiedRefresh: View {
-    @Environment(\.locale) private var locale
-    let date: Date?
-
-    var body: some View {
-        if !V3SharedRefreshStore.isAvailable {
-            Text("Not available")
-        } else if let date {
-            let language = V3AppLanguage.resolve(locale.identifier)
-            Text(verbatim: language.lastVerified(LCAppValidity.dateText(date, language: language)))
-        } else {
-            Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui("Last verified refresh: none"))
-        }
-    }
-}
-
 private struct LCRefreshAppMenu: View {
     @Environment(\.locale) private var locale
     @ObservedObject var status: V3SideStoreStatusStore
