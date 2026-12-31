@@ -134,21 +134,21 @@ private extension LCEmbeddedSideStoreRefreshView {
 
     @ViewBuilder var lastResult: some View {
         if !activity.running && !sharedStoreUnavailable && route.app == nil,
-           let entry = history.first?.values, let result = entry["result"],
-           result == defaults.string(forKey: "liveContainerAutoRefreshLastResult"),
-           let date = defaults.object(forKey: "liveContainerAutoRefreshLastDate") as? Date,
-           entry["date"] == ISO8601DateFormatter().string(from: date) {
-            // A deleted record must not borrow the skip count of a different run.
-            let skipped = LCProblemCardText.skippedCount(entry)
+           let result = defaults.string(forKey: "liveContainerAutoRefreshLastResult") {
+            // Clearing history never clears the separate last-result snapshot.
+            let date = defaults.object(forKey: "liveContainerAutoRefreshLastDate") as? Date
+            let skipped = LCProblemCardText.lastSkippedCount(result: result, date: date, entry: history.first?.values)
             HStack(spacing: 12) {
                 LCRefreshResultIcon(result: result, skipped: skipped)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: language.ui("Last result")).font(.caption).foregroundColor(.secondary)
                     Text(verbatim: skipped > 0 ? language.skippedRefresh(skipped) :
                         language.ui(LiveContainerRefreshHistoryPresentation.resultKey(result))).font(.headline)
-                    let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
-                    Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
-                        .font(.subheadline).foregroundColor(.secondary)
+                    if let date {
+                        let time = V3Localization.date(date, date: .abbreviated, time: .shortened, language: language)
+                        Text(verbatim: result == "missed_window" ? language.deadlineChecked(time) : time)
+                            .font(.subheadline).foregroundColor(.secondary)
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }

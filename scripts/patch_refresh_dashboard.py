@@ -743,12 +743,10 @@ def patch_refresh(view: str) -> str:
     view = replace(view, "    private var manualRefreshBlocked: Bool {", '''    private var manualRefreshBlocked: Bool {
         if route.app != nil || activity.running || activity.uncertain { return true }''')
     old = region(view, '            Section("Status") {', "            historySection\n")
-    # The preview already has Copy and Export. Keep the original error text
-    # alongside the run diagnostics without a second inline preview.
+    # The existing preview owns Copy and Export. Keep its original, bounded
+    # diagnostic payload intact, including plan and missed-window evidence.
     view = replace(view, '    @State private var copied = false\n', '')
     view = replace(view, '            copied = false\n', '')
-    view = replace(view, 'V3DiagnosticPreviewSheet(title: "Refresh Diagnostics", text: refreshDiagnostics())',
-                   r'V3DiagnosticPreviewSheet(title: "Refresh Diagnostics", text: lastError + "\n" + refreshDiagnostics())')
     toggle = region(old, '                Toggle("Refresh automatically"', '                Picker("How often"')
     controls = region(old, '                Picker("How often"',
                       '                if frequency != "interval" {\n                    DatePicker')

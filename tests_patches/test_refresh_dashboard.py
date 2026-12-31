@@ -93,6 +93,9 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn('V3RefreshAllButton(origin: "refreshManager", route: route)', manager)
         self.assertIn(declaration(old_manager, "private func notifyManualRefresh()"), manager)
         self.assertIn(launch.COPY_V602_NEW, manager)
+        self.assertIn('V3DiagnosticPreviewSheet(title: "Refresh Diagnostics", text: refreshDiagnostics())', manager)
+        self.assertNotIn('Button("Preview Diagnostics")', manager)
+        self.assertIn('let result = defaults.string(forKey: "liveContainerAutoRefreshLastResult")', manager)
         history = declaration(manager, "private var historySection:")
         self.assertIn("ForEach(history) { entry in historyRow(entry) }", history)
         self.assertNotIn(".prefix(", history)
@@ -637,6 +640,12 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         precondition(LCProblemCardText.historyDetails(record) == record["detail"]! + "\ncode=1\npost_check_callback=true")
         precondition(LCProblemCardText.skippedCount(record) == 2)
         precondition(LCProblemCardText.skippedCount(["result": "failed", "detail": skipped]) == 0)
+        var latest = record
+        latest["date"] = ISO8601DateFormatter().string(from: past)
+        precondition(LCProblemCardText.lastSkippedCount(result: "profileOnlyRenewed", date: past, entry: latest) == 2)
+        precondition(LCProblemCardText.lastSkippedCount(result: "profileOnlyRenewed", date: future, entry: latest) == 0)
+        precondition(LCProblemCardText.lastSkippedCount(result: "verified", date: past, entry: latest) == 0)
+        precondition(LCProblemCardText.lastSkippedCount(result: "verified", date: past, entry: nil) == 0)
 
         let suite = "test.refresh.dashboard." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

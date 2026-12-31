@@ -42,6 +42,12 @@ enum LCProblemCardText {
         return 0
     }
 
+    static func lastSkippedCount(result: String, date: Date?, entry: [String: String]?) -> Int {
+        guard let date, let entry, entry["result"] == result,
+              entry["date"] == ISO8601DateFormatter().string(from: date) else { return 0 }
+        return skippedCount(entry)
+    }
+
     static func historySummary(_ values: [String: String], language: V3AppLanguage) -> String? {
         if let window = language.missedWindowSummary(values["in_window_callback"]) { return window }
         guard let detail = values["detail"], !detail.isEmpty else { return nil }
