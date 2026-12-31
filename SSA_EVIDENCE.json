@@ -2369,6 +2369,23 @@
     ],
     "scope": "Includes compact countdown text, the 48-hour boundary, button contrast and rejection of old card patches. The nine patches composed against the pinned source and the resulting Swift files parsed. Local SwiftUI previews use sample data. The iOS layout, VoiceOver and device refresh remain unverified."
   },
+  "fork_signin_602": {
+    "task": "FORK-SIGNIN-602",
+    "branch": "rebase/upstream-v6.0.2",
+    "source_commit": "0acfc527c184a640a570340769b25ad8f059c375",
+    "livecontainer_commit": "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34",
+    "sidestore_commit": "0493ed8acaa99e52739037f3d1a9009894c13635",
+    "state": "TEST_VERIFIED",
+    "local_checks": [
+      {"command": "python3 -B -m unittest discover -s tests_patches -p 'test_*.py' -v", "passed": 124, "skipped": 0},
+      {"command": "python3 -B ci/contracts/integrity/verify.py", "reviewed_files": 255},
+      {"command": "python3 -B -m unittest discover -s tests/ci/integrity -p 'test_*.py'", "passed": 11, "skipped": 0},
+      {"command": "python3 -B -m unittest tests.test_documentation tests.test_repository", "passed": 17, "skipped": 0},
+      {"command": "python3 -B -m unittest -v tests.host.test_v3_host_prompt_setup_fixes tests.authentication.test_v3_prompt_selection tests.authentication.test_v3_prompt_transport tests.test_v3_auth_recovery_audit.AuditRecoveryTests.test_production_store_reloads_and_real_button_starts_same_account_mode", "passed": 8, "skipped": 0},
+      {"command": "python3 -B -m tests_patches.verify_upstream_signin ../LiveContainer", "result": "Passed on the seven-patch workflow output. The previous nine-patch output failed the prompt comparison as expected."}
+    ],
+    "scope": "The eight owner tests used the unmodified pinned LiveContainer and SideStore sources. The comparison checked the final patched Swift sources. Legacy Anisette tests run in isolation. No Apple account or physical device was used. The reported sign-in failure still needs a device retest."
+  },
   "limitations": [
     "Native builds and the experimental IPA are produced by GitHub CI, not on this Windows host; the final-head run 48185026974 succeeded and its IPA was validated.",
     "Windows-only suite failures are host limitations, not product regressions.",

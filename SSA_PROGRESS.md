@@ -1209,3 +1209,16 @@ Local checks are under `fork_ui_602_expiry` in SSA_EVIDENCE.json. On iOS, check 
 warning, expired state, longer names and larger text in light and dark mode. Verify that
 VoiceOver reads the full time and that tapping the host with other active apps still asks
 for confirmation. Keep main unchanged until the owner accepts the test build.
+
+## Restore upstream sign-in on the v6.0.2 test branch
+
+FORK-SIGNIN-602 reached `TEST_VERIFIED`. The owner reported that the original app could
+sign in while the fork failed. The cause remains unconfirmed. Packaging now omits the
+Anisette auto-sync, provider-selection and client configuration patches. The developer
+reset lives in Settings and leaves the upstream login and storage checks intact. This
+change preserves device-local Keychain isolation and does not clear previous settings.
+
+The workflow compares the patched sign-in sources with the pinned checkout before building.
+Local checks are under `fork_signin_602` in SSA_EVIDENCE.json. Verify normal sign-in,
+any verification prompt and a subsequent refresh on the upgraded device. Keep main unchanged
+until the owner accepts the test build.

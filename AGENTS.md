@@ -118,7 +118,12 @@ Report them separately, never collapsed into one: `ENGINEERING_READY`,
   credentials back after a sign-out or reset), and never stop the rewrite without migrating the local items
   back.
 
-- `patch_anisette_client_config.py` uses the same startup hook for explicit client
+- The IPA uses the upstream sign-in path. The workflow compares the final Swift inputs
+  with the pinned checkout before Xcode builds them. The fork's Anisette auto-sync,
+  provider selection and client configuration patches are retained for comparison
+  only. Their unit tests run in isolation. The signing reset patch keeps the device-local
+  Keychain and developer reset in Settings without modifying the sign-in screen.
+- Earlier builds used `patch_anisette_client_config.py` for explicit client
   metadata overrides and a separate device-local `adiPb` reset. The exact retained
   service is `NRG-Wardog/SideStore@0493ed8acaa99e52739037f3d1a9009894c13635`
   (official v6.0.2 release-provenance.json, source_graph).
@@ -158,9 +163,10 @@ After editing either file, update its sha256 there and then `MANIFEST_SHA256` in
   ```
   git -C ../LiveContainer worktree add --detach /tmp/lc-pinned 3a56f3bef31f9bd5db2a30e6a5be289fa328cb34
   for s in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock \
-           patch_anisette_autosync patch_cert_export_guidance patch_signing_state_reset \
-           patch_refresh_dashboard patch_anisette_client_config patch_router_loopback; do
+           patch_cert_export_guidance patch_signing_state_reset \
+           patch_refresh_dashboard patch_router_loopback; do
     python3 scripts/$s.py /tmp/lc-pinned; done
+  python3 -B -m tests_patches.verify_upstream_signin /tmp/lc-pinned
   git -C ../LiveContainer worktree remove --force /tmp/lc-pinned
   ```
 - No iOS SDK is installed locally; the full build only runs in GitHub Actions.
