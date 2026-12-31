@@ -125,7 +125,11 @@ def patch_certificate_list(shell: str) -> str:
     error = region(original, '            if !message.isEmpty {', '            if !notice.isEmpty {')
     local = region(original, '                ForEach(local) { cert in', '            }\n            Section("Developer Portal") {')
     portal = region(original, '                    ForEach(portal) { cert in', '                    Button("Request New Certificate")')
-    view = replace(original, error, '''            if !message.isEmpty {
+    view = replace(original, '    @State private var diagnosticFailure: CombinedFailure?',
+                   '    @State private var diagnosticFailure: CombinedFailure?\n    @State private var reviewingAccount = false')
+    view = replace(view, '        .navigationTitle("Certificates")', '''        .navigationTitle("Certificates")
+        .background { accountReviewLink }''')
+    view = replace(view, error, '''            if !message.isEmpty {
                 Section { certificateProblem }
             }
 ''')
@@ -369,6 +373,13 @@ def patch_operation_sheet(shell: str) -> str:
 
 
 def patch_tabs(shell: str) -> str:
+    # Pairing can be opened from Setup or the main shell. A normal push to
+    # these pages still uses the system Back button and interactive gesture.
+    for destination, count in (("Pairing", 2), ("Connection", 1), ("Certificates", 1), ("Anisette", 1)):
+        root = f'NavigationView {{ V3{destination}View().environmentObject(status) }}'
+        if shell.count(root) != count:
+            raise ValueError(f"Unexpected number of {destination} sheets")
+        shell = shell.replace(root, root.removesuffix(' }') + '.modifier(LCSheetClose()) }')
     # The request ledger must outlive the conditional tab, otherwise showing
     # Sources again would replay the last URL that opened the add-source form.
     ledger = "    @State private var sourceOpenRequestLedger = V3SourceFormOpenRequestLedger()"

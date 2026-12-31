@@ -433,6 +433,7 @@ struct V3RefreshAllButton: View {
             .accessibilityHint(Text(verbatim: language.ui("Technical details")))
         } else if refresh.isTerminal && !refresh.showsVerifiedSuccess {
             LCProblemCard(title: warningTitle,
+                failed: refresh.attempt.phase == .failed && !activity.uncertain && refresh.skipped == 0,
                 guidance: refresh.connectionProblem == nil ? refresh.terminalFailure.map {
                     V3Localization.prose($0.recommendedAction, language: language)
                 } : nil,

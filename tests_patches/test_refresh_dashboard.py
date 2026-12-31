@@ -210,6 +210,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn(verified + " else if refresh.isTerminal && !refresh.showsVerifiedSuccess {", feedback)
         warning = declaration(feedback, "else if refresh.isTerminal && !refresh.showsVerifiedSuccess {")
         self.assertIn("LCProblemCard(", warning)
+        self.assertIn("failed: refresh.attempt.phase == .failed && !activity.uncertain && refresh.skipped == 0", warning)
         self.assertIn("refresh.acknowledge()", warning)
         self.assertIn("recoveryActions", warning)
         self.assertIn("resultDetails = refresh.resultDetails()", warning)
@@ -408,8 +409,27 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn(".buttonStyle(.borderless)", rows)
         self.assertIn("failure.diagnosticCode", rows)
         self.assertIn("technical: failure.technicalDetails", rows)
+        self.assertIn("errorID: failure.diagnosticCode", rows)
+        self.assertNotIn('"Error ID:"', rows)
+        self.assertIn('if let errorID', declaration(shell, 'struct LCDiagnosticDisclosure:'))
+        self.assertIn('if reviewAccount && !status.needsSignIn', rows)
+        self.assertIn('Button { reviewingAccount = true }', rows)
+        self.assertIn('.background { accountReviewLink }', view)
+        self.assertIn('NavigationLink(isActive: $reviewingAccount)', rows)
+        self.assertIn('page: .account)', declaration(rows, 'var accountReviewLink:'))
+        self.assertNotIn('reviewingAccount', declaration(view, '.onDisappear {'))
         self.assertNotIn("status.signOut()", rows)
         self.assertNotIn("V3ServiceBridge.shared.request", rows)
+
+    def test_optional_sheets_offer_close_without_unlocking_the_operation_sheet(self):
+        dashboard.patch_repository(self.root)
+        shell = self.views()[0]
+        close = declaration(shell, 'private struct LCSheetClose:')
+        self.assertIn('Button("Close") { dismiss() }', close)
+        for page, count in (("Pairing", 2), ("Connection", 1), ("Certificates", 1), ("Anisette", 1)):
+            self.assertEqual(shell.count(f'NavigationView {{ V3{page}View().environmentObject(status).modifier(LCSheetClose()) }}'), count)
+        self.assertEqual(shell.count('.modifier(LCSheetClose())'), 5)
+        self.assertIn('.interactiveDismissDisabled(true)', declaration(shell, 'struct V3OperationSheet:'))
 
     def test_settings_keeps_destinations_bindings_and_certificate_routes(self):
         certificates.patch_repository(self.root)

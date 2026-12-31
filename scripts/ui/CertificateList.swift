@@ -13,6 +13,22 @@ private enum LCCertificatePresentation {
 private extension V3CertificatesView {
     var certificateLanguage: V3AppLanguage { .resolve(dateLocale.identifier) }
 
+    // Leaving Certificates clears diagnosticFailure. Keep the navigation link
+    // outside the error row so sign-out and identity changes can't pop the form.
+    var accountReviewLink: some View {
+        NavigationLink(isActive: $reviewingAccount) {
+            Form {
+                // The account page only uses the shared status. Neither of
+                // the other settings pages' toggles is loaded on this route.
+                V3AccountSettings(betaUpdateState: .init(), idleTimeoutState: .init(), page: .account)
+                    .environmentObject(status)
+            }
+            .navigationTitle("Account and Signing")
+            .navigationBarTitleDisplayMode(.inline)
+        } label: { EmptyView() }
+        .hidden()
+    }
+
     @ViewBuilder var certificateProblem: some View {
         if let failure = diagnosticFailure {
             let reviewAccount = LCCertificatePresentation.portalNeedsSignIn(failure)
@@ -22,17 +38,22 @@ private extension V3CertificatesView {
                         LCProblemCardText.summary(failure.safeMessage, language: certificateLanguage))
                         .font(.headline)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                    Image(systemName: "xmark.circle.fill").foregroundColor(.red).accessibilityHidden(true)
                 }
                 Text(verbatim: reviewAccount ? certificateLanguage.portalSignInHelp :
                     V3Localization.prose(failure.recovery, language: certificateLanguage))
                     .font(.subheadline)
-                Text(verbatim: V3Localization.string("Error ID:", language: certificateLanguage) + " " + failure.diagnosticCode)
-                    .font(.footnote).modifier(LCDetailText()).textSelection(.enabled)
             }
             .fixedSize(horizontal: false, vertical: true)
+            if reviewAccount && !status.needsSignIn {
+                Button { reviewingAccount = true } label: {
+                    LCListRow(title: Text("Account and Signing"), icon: "person.crop.circle", showsChevron: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(!busy.isEmpty || status.authenticationActive)
+            }
             LCDiagnosticDisclosure(details: V3DiagnosticCopy.details(
-                visibleMessage: message, technical: failure.technicalDetails))
+                visibleMessage: message, technical: failure.technicalDetails), errorID: failure.diagnosticCode)
         } else {
             V3LocalizedText(message).font(.subheadline).textSelection(.enabled)
         }
@@ -43,8 +64,10 @@ private extension V3CertificatesView {
             let name = cert.name.trimmingCharacters(in: .whitespacesAndNewlines)
             Text(verbatim: name.isEmpty ? cert.serial : name).font(.headline).textSelection(.enabled)
             if onDevice && cert.active {
-                Label("Active", systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.medium)).foregroundColor(.primary)
+                Label { Text("Active") } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundColor(.green).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.medium))
             }
             if let date = cert.expiry, date > .distantPast, date < .distantFuture {
                 TimelineView(.everyMinute) { tick in

@@ -98,19 +98,39 @@ struct LCDiagnosticText: View {
 struct LCDiagnosticDisclosure: View {
     @Environment(\.locale) private var locale
     let details: String
+    var errorID: String? = nil
 
     var body: some View {
         DisclosureGroup {
+            if let errorID {
+                Text(verbatim: V3Localization.string("Error ID:", language: .resolve(locale.identifier)) + " " + errorID)
+                    .font(.footnote).modifier(LCDetailText()).textSelection(.enabled)
+            }
             LCDiagnosticText(details: details)
         } label: {
             Text(verbatim: V3AppLanguage.resolve(locale.identifier).ui("Technical details"))
-                .font(.subheadline).foregroundColor(.accentColor).frame(minHeight: 44)
+                .font(.body).foregroundColor(.primary).frame(minHeight: 44)
+        }
+    }
+}
+
+// Apply only to the root of dismissible sheets. The same destinations also
+// appear as pushed pages, where the navigation bar already has a Back button.
+private struct LCSheetClose: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close") { dismiss() }
+            }
         }
     }
 }
 
 struct LCProblemCard<Actions: View>: View {
     let title: String
+    var failed = false
     var guidance: String? = nil
     var diagnostics: String? = nil
     var dismiss: (() -> Void)? = nil
@@ -119,8 +139,8 @@ struct LCProblemCard<Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundColor(.orange).accessibilityHidden(true)
+                Image(systemName: failed ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundColor(failed ? .red : .orange).accessibilityHidden(true)
                 Text(verbatim: title).font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let dismiss {
@@ -158,7 +178,7 @@ struct LCSideStoreIssue: View {
         let language = V3AppLanguage.resolve(locale.identifier)
         let message = status.error ?? ""
         let issue = status.issue?.summary == message ? status.issue : nil
-        LCProblemCard(title: LCProblemCardText.summary(message, language: language),
+        LCProblemCard(title: LCProblemCardText.summary(message, language: language), failed: true,
             guidance: issue.map { V3Localization.prose($0.whatToDo, language: language) },
             diagnostics: V3DiagnosticCopy.details(visibleMessage: message,
                 technical: issue?.technicalDetails ?? message), dismiss: status.clearIssue) {
