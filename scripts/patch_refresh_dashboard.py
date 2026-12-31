@@ -401,6 +401,7 @@ def patch_app_list(view: str) -> str:
     view = replace(view, "    @ObservedObject var searchContext: SearchContext = SearchContext()", r'''    @EnvironmentObject private var searchContext: SearchContext
     @EnvironmentObject private var sideStoreStatus: V3SideStoreStatusStore
     @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize''')
     for start, end in (("    var filteredApps:", "    var filteredHiddenApps:"),
                        ("    var filteredHiddenApps:", "    init() {\n        _installOptions")):

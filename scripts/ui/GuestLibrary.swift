@@ -24,7 +24,9 @@ private extension LCAppListView {
                     sortMenu
                 }
                 .padding(.horizontal)
-                guestCollection
+                guestCollection.transaction { transaction in
+                    if reduceMotion { transaction.disablesAnimations = true }
+                }
             }
             if !query.isEmpty && noGuests && noSideloaded {
                 Label {
@@ -43,8 +45,8 @@ private extension LCAppListView {
             Text("Guests").tag(LCAppScope.guests)
         }
         .labelsHidden()
-        if typeSize.isAccessibilitySize || displayLanguage == .russian {
-            picker.pickerStyle(.menu)
+        if typeSize >= .xxLarge || displayLanguage == .russian {
+            picker.pickerStyle(.menu).frame(minHeight: 44)
         } else {
             picker.pickerStyle(.segmented)
         }
@@ -56,6 +58,8 @@ private extension LCAppListView {
         } label: {
             Label("Sort by", systemImage: "arrow.up.arrow.down")
                 .font(.subheadline.weight(.medium))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
     }
 

@@ -300,6 +300,23 @@ class RefreshDashboardTests(unittest.TestCase):
             dashboard.patch_repository(self.root)
         self.assertEqual(self.views(), before)
 
+    def test_app_rows_prioritize_name_expiry_and_scope_without_shrinking_type(self):
+        dashboard.patch_repository(self.root)
+        shell, _, _, apps = self.views()
+        row = declaration(shell, "private struct LCSideloadedCard:")
+        self.assertIn('name.isEmpty ? app.bundleID : name', row)
+        self.assertIn('ViewThatFits(in: .horizontal)', row)
+        self.assertIn('Color(uiColor: .secondarySystemBackground)', row)
+        self.assertIn('app.isHost ? language.ui("Refresh All")', row)
+        self.assertIn('if actionable {', row)
+        self.assertIn('Button { requestRefresh(confirmed: false) }', row)
+        self.assertIn('requestRefresh(confirmed: true)', row)
+        self.assertIn('validity != .unknown, validity != .inactive', row)
+        self.assertNotIn('.minimumScaleFactor', row)
+        self.assertNotIn('Color(red:', row)
+        self.assertIn('if reduceMotion { transaction.disablesAnimations = true }', apps)
+        self.assertIn('.frame(minWidth: 44, minHeight: 44)', declaration(apps, 'var sortMenu:'))
+
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "SwiftUI harness requires macOS")
     def test_single_and_all_refresh_dispatch_and_verification(self):
         dashboard.patch_repository(self.root)
