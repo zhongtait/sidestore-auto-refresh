@@ -188,6 +188,39 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("status.isStale ? nil : status.installedAppCount", home)
         self.assertIn("if showSources", declaration(home, "private var shortcuts:"))
 
+    def test_history_selection_separates_clear_all_and_respects_motion_preferences(self):
+        dashboard.patch_repository(self.root)
+        manager = self.views()[1]
+        section = declaration(manager, "private var historySection:")
+        actions = declaration(section, "historyActions {")
+        self.assertIn("withAnimation(reduceMotion ? nil : .default)", actions)
+        self.assertIn('if !isSelectingHistory { selectedHistoryIDs.removeAll() }', actions)
+        self.assertIn('Text("Clear All")', actions)
+        self.assertNotIn('showClearHistoryConfirmation', declaration(actions, 'if isSelectingHistory {'))
+        self.assertIn('showClearHistoryConfirmation = true', declaration(actions, 'else {'))
+        self.assertIn('action: deleteSelectedHistory', section)
+        self.assertIn('.disabled(selectedHistoryIDs.isEmpty)', section)
+        self.assertIn('typeSize.isAccessibilitySize', declaration(manager, 'func historyActions<'))
+        content = declaration(manager, 'private func historyContent(')
+        self.assertIn('LiveContainerRefreshHistoryPresentation.title(', content)
+        self.assertEqual(content.count('.font(.subheadline).modifier(LCDetailText())'), 2)
+        self.assertIn('LCDiagnosticDisclosure(details: details)', content)
+
+    def test_source_feedback_keeps_one_copy_path_and_the_original_preview_checks(self):
+        original = declaration(self.views()[0], 'struct V3SourcesView:')
+        dashboard.patch_repository(self.root)
+        source = declaration(self.views()[0], 'struct V3SourcesView:')
+        for marker in ('private func startPreviewSource()', 'private func confirmAdd(',
+                       'private func cancelSourceEditing()', 'private func dismissKeyboard()'):
+            self.assertIn(declaration(original, marker), source)
+        self.assertIn('addSucceeded ? V3StatusSeverity.completed.icon : "info.circle.fill"', source)
+        error = declaration(source, 'if let sourceFailure {')
+        self.assertIn('LCProblemCardText.summary(sourceFailure.whatHappened', error)
+        self.assertIn('V3Localization.prose(sourceFailure.whatToDo', error)
+        self.assertIn('diagnostics: sourceFailure.technicalDetails', error)
+        self.assertNotIn('UIPasteboard', error)
+        self.assertNotIn('DisclosureGroup(', error)
+
     def test_verified_feedback_is_separate_from_warnings_and_preserves_details(self):
         dashboard.patch_repository(self.root)
         shell = self.views()[0]

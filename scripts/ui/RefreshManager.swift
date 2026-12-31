@@ -100,6 +100,18 @@ private struct LCRefreshResultIcon: View {
 }
 
 private extension LCEmbeddedSideStoreRefreshView {
+    @ViewBuilder func historyActions<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4, content: content)
+            } else {
+                HStack(spacing: 16, content: content)
+            }
+        }
+        .buttonStyle(.borderless)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder var pagePicker: some View {
         let picker = Picker("Refresh, Schedule and History", selection: $route.page) {
             Text("Schedule").tag(LCRefreshRoute.Page.schedule)

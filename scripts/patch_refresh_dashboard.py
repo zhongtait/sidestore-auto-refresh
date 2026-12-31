@@ -115,7 +115,34 @@ def patch_shell(shell: str, home: str) -> str:
     shell = patch_refresh_controls(shell)
     shell = patch_operation_sheet(shell)
     shell = patch_sidestore_sections(patch_tabs(shell))
-    return patch_expiry_labels(patch_certificate_list(shell))
+    return patch_expiry_labels(patch_certificate_list(patch_source_feedback(shell)))
+
+
+def patch_source_feedback(shell: str) -> str:
+    sources = region(shell, 'struct V3SourcesView: View {', '    private func dismissKeyboard()')
+    notice = region(sources, '                if addSucceeded && !notice.isEmpty {',
+                    '                if isAddSourcePresented {\n                    Section("Add Source") {')
+    updated = replace(sources, notice, '''                if !notice.isEmpty {
+                    Section {
+                        Label { V3LocalizedText(notice) } icon: {
+                            Image(systemName: addSucceeded ? V3StatusSeverity.completed.icon : "info.circle.fill")
+                                .foregroundColor(addSucceeded ? .green : .secondary)
+                        }
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let sourceFailure {
+                    Section {
+                        let language = V3AppLanguage.resolve(displayLocale.identifier)
+                        LCProblemCard(title: LCProblemCardText.summary(sourceFailure.whatHappened, language: language),
+                            failed: true, guidance: V3Localization.prose(sourceFailure.whatToDo, language: language),
+                            diagnostics: sourceFailure.technicalDetails) {}
+                            .listRowInsets(EdgeInsets())
+                    }
+                }
+''')
+    return replace(shell, sources, updated)
 
 
 def patch_certificate_list(shell: str) -> str:
@@ -754,6 +781,7 @@ def patch_refresh(view: str) -> str:
     view = replace(view, "struct LCEmbeddedSideStoreRefreshView: View {", r"""struct LCEmbeddedSideStoreRefreshView: View {
     @Binding var route: LCRefreshRoute
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(route: Binding<LCRefreshRoute>) {
         _route = route
@@ -814,6 +842,40 @@ def patch_refresh(view: str) -> str:
                     LCDiagnosticDisclosure(details: details)
                 }
 ''')
+    controls = region(view, '            if !history.isEmpty {\n                HStack {', '            if history.isEmpty {')
+    view = replace(view, controls, r'''            if !history.isEmpty {
+                historyActions {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .default) {
+                            isSelectingHistory.toggle()
+                            if !isSelectingHistory { selectedHistoryIDs.removeAll() }
+                        }
+                    } label: {
+                        V3LocalizedText(isSelectingHistory ? "Done" : "Select")
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    if isSelectingHistory {
+                        V3LocalizedText("\(selectedHistoryIDs.count) selected").modifier(LCDetailText())
+                    } else {
+                        Button(role: .destructive) { showClearHistoryConfirmation = true } label: {
+                            Text("Clear All").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                    }
+                }
+                if isSelectingHistory {
+                    Button(role: .destructive, action: deleteSelectedHistory) {
+                        Text("Delete Selected").frame(minHeight: 44)
+                    }
+                    .disabled(selectedHistoryIDs.isEmpty)
+                }
+            }
+''')
+    content = region(view, '    private func historyContent(', '    private func toggleSelection(')
+    dates = '.font(.caption).foregroundColor(.secondary)'
+    if content.count(dates) != 2:
+        raise ValueError("Review the history timestamp layout")
+    view = replace(view, content, content.replace(dates, '.font(.subheadline).modifier(LCDetailText())'))
     # Let VoiceOver reach the disclosure and copy action outside selection mode.
     view = replace(view, '        .accessibilityElement(children: .combine)\n        .contentShape(Rectangle())',
                    '        .accessibilityElement(children: isSelectingHistory ? .combine : .contain)\n'
