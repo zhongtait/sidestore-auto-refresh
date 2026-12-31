@@ -1015,7 +1015,7 @@ def patch_repository(target_dir: Path) -> bool:
     if any("LC_REFRESH_DASHBOARD_" in text for text in sources.values()):
         if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V4" in sources[SETTINGS]
                 and "if refresh.showsVerifiedSuccess && !activity.uncertain {" in sources[SHELL]
-                and "struct LCDetailText: ViewModifier" in sources[SHELL]
+                and APP_LIBRARY.read_text(encoding="utf-8") in sources[SHELL]
                 and "Text(verbatim: app.lcDisplayName)" in sources[REFRESH]):
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")

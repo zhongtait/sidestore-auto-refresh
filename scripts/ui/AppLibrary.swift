@@ -89,7 +89,7 @@ enum LCAppValidity: Equatable {
         return self == .expired
     }
 
-    func title(_ language: V3AppLanguage) -> String {
+    func title(_ language: V3AppLanguage, compact: Bool = false) -> String {
         switch self {
         case .inactive: return V3Localization.string("Inactive", language: language)
         case .unknown: return V3Localization.string("Unknown", language: language)
@@ -110,20 +110,22 @@ enum LCAppValidity: Equatable {
                 let hour = language == .simplifiedChinese ? "小时" : "小時"
                 let minute = language == .simplifiedChinese ? "分钟" : "分鐘"
                 let days = minutes / 1440, hours = minutes / 60 % 24, rest = minutes % 60
+                let text: String
                 if days > 0 {
-                    return "\(days) 天" + (hours > 0 ? " \(hours) \(hour)" : "")
+                    text = "\(days) 天" + (hours > 0 ? " \(hours) \(hour)" : "")
+                } else if hours > 0 {
+                    text = "\(hours) \(hour)" + (rest > 0 ? " \(rest) \(minute)" : "")
+                } else {
+                    text = "\(rest) \(minute)"
                 }
-                if hours > 0 {
-                    return "\(hours) \(hour)" + (rest > 0 ? " \(rest) \(minute)" : "")
-                }
-                return "\(rest) \(minute)"
+                return compact ? text.replacingOccurrences(of: " ", with: "") : text
             }
             let formatter = DateComponentsFormatter()
             var calendar = Calendar(identifier: .gregorian)
             calendar.locale = Locale(identifier: language.rawValue)
             calendar.timeZone = TimeZone(secondsFromGMT: 0)!
             formatter.calendar = calendar
-            formatter.unitsStyle = .short
+            formatter.unitsStyle = compact ? .abbreviated : .short
             formatter.zeroFormattingBehavior = .dropAll
             formatter.allowedUnits = minutes >= 1440 ? [.day, .hour] : [.hour, .minute]
             let wholeMinutes = minutes >= 1440 ? (minutes / 60) * 60 : minutes
@@ -171,7 +173,6 @@ struct LCAppExpiryInfo: View {
 
 struct V3InstalledAppsSection: View {
     @Environment(\.locale) private var locale
-    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
     var activity = LCRefreshActivity()
@@ -197,19 +198,14 @@ struct V3InstalledAppsSection: View {
                 // The first tick can be the start of this minute, before the snapshot.
                 let now = max(context.date, Date())
                 let progress = refresh.progressTitle(activity)
-                LazyVStack(spacing: 0) {
+                LazyVStack(spacing: 10) {
                     ForEach(apps) { app in
                         LCSideloadedCard(app: app, validity: LCAppValidity(app, now: now, stale: status.isStale),
                             enabled: !status.isStale && activity.canSelectApp &&
                                 refresh.attempt.phase == .idle && status.canRefreshSelectedApp,
                             progress: progress)
-                        if app.id != apps.last?.id {
-                            Divider().padding(.leading, typeSize.isAccessibilitySize ? 16 : 76)
-                        }
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemBackground)))
             }
         }
         .padding(.horizontal)
@@ -221,6 +217,8 @@ private struct LCSideloadedCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
     @State private var confirmAll = false
     @State private var showRefresh = false
     let app: V3SideStoreApp
@@ -229,18 +227,51 @@ private struct LCSideloadedCard: View {
     let progress: String?
 
     private var language: V3AppLanguage { .resolve(locale.identifier) }
-    private var subtitle: String {
-        let version = app.version.isEmpty || app.version.hasPrefix("v") ? app.version : "v" + app.version
-        return [app.isHost ? language.hostBadge : "", version].filter { !$0.isEmpty }.joined(separator: " · ")
+
+    private var cardColor: Color {
+        switch validity {
+        case .expired: return .red
+        case .unknown, .inactive: return .secondary
+        case .remaining: return validity.urgent ? .orange : .blue
+        }
+    }
+
+    // White type needs a darker fill than the system accent on a colored card.
+    private var actionColor: Color {
+        if contrast == .increased { return scheme == .dark ? .white : .black }
+        switch validity {
+        case .unknown, .inactive: return Color(white: 0.38)
+        case .expired: return Color(red: 0.78, green: 0.13, blue: 0.18)
+        case .remaining:
+            return validity.urgent ? Color(red: 0.69, green: 0.30, blue: 0.01) :
+                Color(red: 0.04, green: 0.47, blue: 0.27)
+        }
+    }
+
+    private var actionText: Color {
+        contrast == .increased && scheme == .dark ? .black : .white
+    }
+
+    private var version: String {
+        app.version.isEmpty || app.version.hasPrefix("v") ? app.version : "v" + app.version
+    }
+
+    private var expiration: Date? {
+        guard validity != .unknown, validity != .inactive else { return nil }
+        return app.expirationDate
     }
 
     var body: some View {
         Group {
             if #available(iOS 16, *), !typeSize.isAccessibilitySize {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         details
-                        countdown.fixedSize()
+                        countdown(compact: false).fixedSize()
+                    }
+                    HStack(spacing: 6) {
+                        details
+                        countdown(compact: true).fixedSize()
                     }
                     verticalCard
                 }
@@ -249,7 +280,9 @@ private struct LCSideloadedCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 12).padding(.horizontal, 16)
+        .padding(.horizontal, 10).padding(.vertical, 13)
+        .background(RoundedRectangle(cornerRadius: 21, style: .continuous)
+            .fill(cardColor.opacity(validity.urgent ? 0.14 : 0.11)))
         .background {
             NavigationLink(isActive: $showRefresh) {
                 V3RefreshDetailView(status: status, initialRoute: LCRefreshRoute(app: app.isHost ? nil : app))
@@ -263,22 +296,34 @@ private struct LCSideloadedCard: View {
     }
 
     private var verticalCard: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             details
-            countdown.frame(maxWidth: .infinity, alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
+            countdown(compact: false).frame(maxWidth: .infinity)
         }
     }
 
     private var details: some View {
         NavigationLink(destination: V3SideStoreAppDetail(identifier: app.identifier)) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if !typeSize.isAccessibilitySize {
-                    V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 48)
+                    V3InstalledAppIcon(identifier: app.identifier, version: app.version, size: 44)
                 }
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: app.lcDisplayName).font(.headline)
-                    if !subtitle.isEmpty {
-                        Text(verbatim: subtitle).font(.footnote).modifier(LCDetailText())
+                    if app.isHost || !version.isEmpty {
+                        HStack(spacing: 5) {
+                            if app.isHost {
+                                Text(verbatim: language.hostBadge).font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 5).padding(.vertical, 2)
+                                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)))
+                            }
+                            if !version.isEmpty { Text(verbatim: version).font(.footnote).modifier(LCDetailText()) }
+                        }
+                    }
+                    if let expiration {
+                        Text(verbatim: V3Localization.date(expiration, date: .numeric, time: .shortened, language: language))
+                            .font(.footnote).modifier(LCDetailText())
+                            .accessibilityLabel(Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language))))
                     }
                 }
                 .lineLimit(nil)
@@ -287,41 +332,34 @@ private struct LCSideloadedCard: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
-            .accessibilityValue(Text(verbatim: spokenExpiration))
         }
         .buttonStyle(.plain)
         .contextMenu { V3AppActions(app: app, openRefresh: { showRefresh = true }) }
     }
 
-    // The exact date is also shown in the app detail screen. Don't read a
-    // stale timestamp when the visible countdown says the date is unknown.
-    private var spokenExpiration: String {
-        guard let date = app.expirationDate, validity != .unknown, validity != .inactive else { return "" }
-        return language.shortExpiry(LCAppValidity.dateText(date, language: language))
-    }
-
-    @ViewBuilder private var countdown: some View {
+    @ViewBuilder private func countdown(compact: Bool) -> some View {
         let busy = app.isActive ? progress : nil
-        let value = busy.map { V3Localization.string($0, language: language) } ?? validity.title(language)
+        let fullValue = busy.map { V3Localization.string($0, language: language) } ?? validity.title(language)
+        let value = compact && busy == nil ? validity.title(language, compact: true) : fullValue
         let actionable = enabled && app.isActive && busy == nil
-        let label = HStack(spacing: 8) {
-            if busy != nil {
-                ProgressView().controlSize(.small)
-            } else if validity.urgent {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundColor(validity == .expired ? .red : .orange)
-                    .accessibilityHidden(true)
+        let label = VStack(spacing: 4) {
+            if case .remaining = validity, busy == nil {
+                Text(verbatim: language.remainingTitle).font(.caption).modifier(LCDetailText())
             }
-            Text(verbatim: value).font(.subheadline.weight(.medium).monospacedDigit())
-                .foregroundColor(.primary).multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-            if actionable {
-                Image(systemName: "arrow.clockwise").font(.body.weight(.semibold))
-                    .foregroundColor(.blue)
-                    .frame(minWidth: 32, minHeight: 32)
-                    .background(Circle().fill(Color.blue.opacity(0.09)))
-                    .accessibilityHidden(true)
+            HStack(spacing: 4) {
+                if busy != nil {
+                    ProgressView().controlSize(.small)
+                } else if actionable {
+                    Image(systemName: "arrow.clockwise").font(.caption.bold()).accessibilityHidden(true)
+                }
+                Text(verbatim: value).font((compact ? Font.footnote : Font.subheadline).weight(.semibold).monospacedDigit())
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.horizontal, compact ? 6 : 10).padding(.vertical, 6)
+            .frame(minWidth: compact ? 70 : 80, minHeight: 34)
+            .foregroundColor(actionable ? actionText : .primary)
+            .background(RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .fill(actionable ? actionColor : cardColor.opacity(0.16)))
         }
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
@@ -330,9 +368,10 @@ private struct LCSideloadedCard: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: app.isHost ? language.ui("Refresh All") :
                     V3Localization.format("Refresh %@", app.lcDisplayName, language: language)))
-                .accessibilityValue(Text(verbatim: value))
+                .accessibilityValue(Text(verbatim: fullValue))
         } else {
             label.accessibilityElement(children: .combine)
+                .accessibilityLabel(Text(verbatim: fullValue))
         }
     }
 

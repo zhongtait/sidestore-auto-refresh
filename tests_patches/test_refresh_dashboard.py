@@ -434,6 +434,18 @@ class RefreshDashboardTests(unittest.TestCase):
             self.assertEqual(self.views(), before)
         self.assertEqual((self.root / dashboard.SHARED).read_text(), self.original[dashboard.SHARED])
 
+    def test_existing_dashboard_with_old_app_cards_is_not_accepted_as_current(self):
+        dashboard.patch_repository(self.root)
+        path = self.root / dashboard.SHELL
+        shell = path.read_text(encoding="utf-8")
+        old = shell.replace("countdown(compact: true).fixedSize()", "countdown.fixedSize()")
+        self.assertNotEqual(old, shell)
+        path.write_text(old, encoding="utf-8")
+        before = self.views()
+        with self.assertRaisesRegex(ValueError, "Partial or outdated"):
+            dashboard.patch_repository(self.root)
+        self.assertEqual(self.views(), before)
+
     def test_app_library_keeps_hidden_app_protection_and_install_actions(self):
         original = self.views()[-1]
         dashboard.patch_repository(self.root)
@@ -476,22 +488,49 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn(".modifier(LCDetailText())", row)
         self.assertIn('ViewThatFits(in: .horizontal)', row)
         section = declaration(shell, "struct V3InstalledAppsSection:")
-        self.assertIn('Color(uiColor: .secondarySystemBackground)', section)
-        self.assertNotIn('Color(uiColor: .secondarySystemBackground)', row)
-        self.assertIn('if app.id != apps.last?.id', section)
-        self.assertIn('LazyVStack(spacing: 0)', section)
-        self.assertIn('.accessibilityValue(Text(verbatim: spokenExpiration))', row)
-        self.assertIn('.frame(minWidth: 44, minHeight: 44)', declaration(row, 'private var countdown:'))
-        self.assertNotIn('language.remainingTitle', declaration(row, 'private var countdown:'))
+        self.assertIn('LazyVStack(spacing: 10)', section)
+        self.assertNotIn('Divider()', section)
+        self.assertIn('.fill(cardColor.opacity(validity.urgent ? 0.14 : 0.11))', row)
+        self.assertIn('case .remaining: return validity.urgent ? .orange : .blue', row)
+        self.assertIn('if let expiration {', row)
+        self.assertIn('V3Localization.date(expiration, date: .numeric, time: .shortened', row)
+        self.assertIn('language.shortExpiry(LCAppValidity.dateText(expiration', row)
+        self.assertIn('language.hostBadge', row)
+        self.assertIn('countdown(compact: true).fixedSize()', row)
+        countdown = declaration(row, 'private func countdown(')
+        self.assertIn('.frame(minWidth: 44, minHeight: 44)', countdown)
+        self.assertIn('language.remainingTitle', countdown)
+        self.assertIn('if case .remaining = validity, busy == nil', countdown)
+        self.assertIn('.fill(actionable ? actionColor : cardColor.opacity(0.16))', countdown)
+        self.assertIn('else if actionable {', countdown)
+        self.assertIn('Image(systemName: "arrow.clockwise")', countdown)
+        self.assertNotIn('exclamationmark.triangle', countdown)
+        self.assertIn('.accessibilityValue(Text(verbatim: fullValue))', countdown)
         self.assertIn('app.isHost ? language.ui("Refresh All")', row)
         self.assertIn('if actionable {', row)
         self.assertIn('Button { requestRefresh(confirmed: false) }', row)
         self.assertIn('requestRefresh(confirmed: true)', row)
         self.assertIn('validity != .unknown, validity != .inactive', row)
         self.assertNotIn('.minimumScaleFactor', row)
-        self.assertNotIn('Color(red:', row)
+        self.assertIn('contrast == .increased', row)
         self.assertIn('if reduceMotion { transaction.disablesAnimations = true }', apps)
         self.assertIn('.frame(minWidth: 44, minHeight: 44)', declaration(apps, 'var sortMenu:'))
+
+    def test_expiry_action_colors_distinguish_states_and_contrast_with_white_type(self):
+        dashboard.patch_repository(self.root)
+        row = declaration(self.views()[0], 'private struct LCSideloadedCard:')
+        colors = declaration(row, 'private var actionColor:')
+        self.assertIn('case .expired:', colors)
+        self.assertIn('validity.urgent ?', colors)
+        self.assertIn('scheme == .dark ? .white : .black', colors)
+        self.assertIn('contrast == .increased && scheme == .dark ? .black : .white', row)
+        rgb = re.findall(r'Color\(red: ([\d.]+), green: ([\d.]+), blue: ([\d.]+)\)', colors)
+        self.assertEqual(len(set(rgb)), 3)
+        gray = re.search(r'Color\(white: ([\d.]+)\)', colors).group(1)
+        for triple in rgb + [(gray, gray, gray)]:
+            channels = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in map(float, triple)]
+            luminance = sum(v * w for v, w in zip(channels, (0.2126, 0.7152, 0.0722)))
+            self.assertGreaterEqual(1.05 / (luminance + 0.05), 4.5, triple)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "SwiftUI harness requires macOS")
     def test_single_and_all_refresh_dispatch_and_verification(self):
@@ -837,6 +876,15 @@ enum V3SharedRefreshStore { static var isAvailable = true }
         precondition(LCAppValidity.remaining(86401).title(.simplifiedChinese) == "1 天")
         precondition(LCAppValidity.remaining(48 * 3600).title(.simplifiedChinese) == "2 天")
         precondition(LCAppValidity.remaining(51 * 3600).title(.simplifiedChinese) == "2 天 3 小时")
+        precondition(LCAppValidity.remaining(167 * 3600 + 59).title(.simplifiedChinese, compact: true) == "6天23小时")
+        precondition(LCAppValidity.remaining(86399).title(.traditionalChinese, compact: true) == "23小時59分鐘")
+        precondition(LCAppValidity.remaining(48 * 3600).urgent && !LCAppValidity.remaining(48 * 3600 + 1).urgent)
+        for language in V3AppLanguage.allCases {
+            for state in [LCAppValidity.expired, .inactive, .unknown, .remaining(59)] {
+                precondition(state.title(language, compact: true) == state.title(language))
+            }
+            precondition(!LCAppValidity.remaining(167 * 3600).title(language, compact: true).isEmpty)
+        }
         precondition(V3AppLanguage.simplifiedChinese.ui("Home") == "首页")
         precondition(V3AppLanguage.simplifiedChinese.ui("Profile renewal verified") == "续签已验证")
         precondition(V3AppLanguage.simplifiedChinese.ui("Refresh verified") == "续签已验证")
