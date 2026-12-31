@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -158,6 +159,12 @@ class AnisetteAutoSyncPatchTests(unittest.TestCase):
             content = shell_file.read_text(encoding="utf-8")
             self.assertIn("selectedServerURL = (settingsReply[\"strings\"] as? [String: String])?[\"menuAnisetteURL\"]", content)
             self.assertIn("if server.active && !server.hidden && !selected {", content)
+            self.assertIn('Image(systemName: "checkmark.circle.fill")', patch.ANISETTE_ROW_NEW)
+            self.assertIn('Text("Active")', patch.ANISETTE_ROW_NEW)
+            sequence = content.split('if let provider = V3DiagnosticProvider(rawValue: raw) {')[-1].split('.id("signin.provider.selected.')[0]
+            for symbol in ("arrow.up", "arrow.down", "minus.circle"):
+                self.assertRegex(sequence, rf'Image\(systemName: "{re.escape(symbol)}"\)\s*\.frame\(minWidth: 44, minHeight: 44\)')
+            self.assertEqual(sequence.count('.buttonStyle(.borderless)'), 3)
             self.assertFalse(patch.patch_repository(root))
             if shutil.which("swiftc"):
                 subprocess.run(["swiftc", "-frontend", "-parse", str(shell_file)], check=True, timeout=60)

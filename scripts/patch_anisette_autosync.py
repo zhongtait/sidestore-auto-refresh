@@ -212,12 +212,15 @@ ANISETTE_ROW_NEW = """                ForEach(servers) { server in
                     // Read the saved selection separately from optimistic editor values.
                     let selected = !server.hidden && !server.address.isEmpty && selectedServerURL == server.address
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(server.name).font(.headline)
-                            Spacer()
-                            if selected {
-                                Text("Active").font(.caption.weight(.bold)).foregroundColor(.green)
+                        if selected {
+                            Label {
+                                Text(server.name).font(.headline)
+                            } icon: {
+                                Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
                             }
+                            Text("Active").font(.subheadline.weight(.medium))
+                        } else {
+                            Text(server.name).font(.headline)
                         }"""
 
 ANISETTE_SELECTION_ACTION_OLD = "                        if !server.active && !server.hidden {"
@@ -400,30 +403,40 @@ LOGIN_CHOOSER_HELPER_NEW = r'''    // One container avoids separate lazy List ro
             }
             ForEach(Array(diagnosticProviderOrder.enumerated()), id: \.element) { index, raw in
                 if let provider = V3DiagnosticProvider(rawValue: raw) {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: "\(index + 1). \(lcProviderTitle(provider))")
-                        Spacer()
-                        Button {
-                            guard index > 0 else { return }
-                            diagnosticProviderOrder.swapAt(index, index - 1)
-                        } label: { Image(systemName: "arrow.up") }
-                        .accessibilityLabel(Text(verbatim: lcProviderCopy("Move earlier", "提前", "提前")))
-                        .buttonStyle(.borderless)
-                        .disabled(index == 0 || isSubmitting || isSubmissionBlocked)
-                        Button {
-                            guard index + 1 < diagnosticProviderOrder.count else { return }
-                            diagnosticProviderOrder.swapAt(index, index + 1)
-                        } label: { Image(systemName: "arrow.down") }
-                        .accessibilityLabel(Text(verbatim: lcProviderCopy("Move later", "延后", "延後")))
-                        .buttonStyle(.borderless)
-                        .disabled(index + 1 == diagnosticProviderOrder.count || isSubmitting || isSubmissionBlocked)
-                        Button {
-                            guard diagnosticProviderOrder.count > 1 else { return }
-                            diagnosticProviderOrder.removeAll { $0 == raw }
-                        } label: { Image(systemName: "minus.circle") }
-                        .accessibilityLabel(Text(verbatim: lcProviderCopy("Remove from sequence", "从序列移除", "從序列移除")))
-                        .buttonStyle(.borderless)
-                        .disabled(diagnosticProviderOrder.count == 1 || isSubmitting || isSubmissionBlocked)
+                        HStack(spacing: 8) {
+                            Button {
+                                guard index > 0 else { return }
+                                diagnosticProviderOrder.swapAt(index, index - 1)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(Text(verbatim: lcProviderCopy("Move earlier", "提前", "提前")))
+                            .buttonStyle(.borderless)
+                            .disabled(index == 0 || isSubmitting || isSubmissionBlocked)
+                            Button {
+                                guard index + 1 < diagnosticProviderOrder.count else { return }
+                                diagnosticProviderOrder.swapAt(index, index + 1)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(Text(verbatim: lcProviderCopy("Move later", "延后", "延後")))
+                            .buttonStyle(.borderless)
+                            .disabled(index + 1 == diagnosticProviderOrder.count || isSubmitting || isSubmissionBlocked)
+                            Button {
+                                guard diagnosticProviderOrder.count > 1 else { return }
+                                diagnosticProviderOrder.removeAll { $0 == raw }
+                            } label: {
+                                Image(systemName: "minus.circle")
+                                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(Text(verbatim: lcProviderCopy("Remove from sequence", "从序列移除", "從序列移除")))
+                            .buttonStyle(.borderless)
+                            .disabled(diagnosticProviderOrder.count == 1 || isSubmitting || isSubmissionBlocked)
+                        }
                     }
                     .id("signin.provider.selected.\(raw)")
                 }
