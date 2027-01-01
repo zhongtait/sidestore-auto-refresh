@@ -992,7 +992,15 @@ def patch_refresh(view: str) -> str:
     view = replace(view, '        .accessibilityElement(children: .combine)\n        .contentShape(Rectangle())',
                    '        .accessibilityElement(children: isSelectingHistory ? .combine : .contain)\n'
                    '        .contentShape(Rectangle())')
-    # Keep the upstream direction-aware history title.
+    # The fork can report a missed window well before a day has elapsed.
+    # Use the same neutral key for saved results (even after history is
+    # cleared) and rows. Keep the interval watchdog's detail and the
+    # direction isolation around each half of the upstream title.
+    view = replace(view, '"missed_window": "No refresh for more than a day"',
+                   '"missed_window": "Refresh Deadline Missed"')
+    view = replace(view, r'''            "\u{2068}" + V3Localization.prose($0, language: language) + "\u{2069}"''',
+                   r'''            let text = $0 == "Refresh Deadline Missed" ? language.ui($0) : V3Localization.prose($0, language: language)
+            return "\u{2068}" + text + "\u{2069}"''')
     return view
 
 
@@ -1016,6 +1024,7 @@ def patch_repository(target_dir: Path) -> bool:
         if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V4" in sources[SETTINGS]
                 and "if refresh.showsVerifiedSuccess && !activity.uncertain {" in sources[SHELL]
                 and APP_LIBRARY.read_text(encoding="utf-8") in sources[SHELL]
+                and '"missed_window": "Refresh Deadline Missed"' in sources[REFRESH]
                 and "Text(verbatim: app.lcDisplayName)" in sources[REFRESH]):
             return False
         raise ValueError(f"Partial or outdated {MARKER} patch; use a clean pinned checkout")

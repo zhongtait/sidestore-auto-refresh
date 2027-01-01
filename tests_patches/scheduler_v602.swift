@@ -81,9 +81,118 @@ extension LiveContainerAutoRefreshScheduler {
         preconditionFailure(message)
     }
 
+    private static func reportedWindows() async {
+        // Compare two local schedules on the same date. Use the scheduler's
+        // own date-taking methods, independent of the machine's wall clock.
+        let calendar = Calendar(identifier: .gregorian)
+        let six = calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 6))!
+        let verified = six.addingTimeInterval(-6 * 3600 - 45 * 60 - 10)
+        let submitted = verified.addingTimeInterval(143)
+        let allowed = verified.addingTimeInterval(6 * 3600)
+        let opened = six.addingTimeInterval(2 * 3600 + 47 * 60 + 30)
+        let callback = six.addingTimeInterval(3 * 3600 + 60)
+        let previousWake = six.addingTimeInterval(-86400 - 118 * 60)
+        setup(targetIn: 0)
+        defaults.set(360, forKey: minutesKey)
+        defaults.set(six, forKey: deadlineKey)
+        defaults.set(six.addingTimeInterval(-86400), forKey: wantedKey)
+        defaults.set(verified, forKey: lastSuccessfulKey)
+        defaults.set(previousWake, forKey: lastTaskKey)
+        defaults.set(allowed, forKey: earliestEligibleKey)
+        precondition(earliestRequest(now: submitted, deadline: six) == allowed)
+        // A previous day's reminder must not survive a later verified renewal.
+        precondition(advanceTarget(now: submitted) == six)
+        precondition(missingSince() == six)
+        let requests = submitRequests(now: submitted, deadline: six, earliest: allowed)
+        precondition(requests == "bgprocessing=accepted bgapprefresh=accepted")
+        let pending = await BGTaskScheduler.shared.pendingTaskRequests()
+        precondition(pending.count == 2 && pending.allSatisfy { $0.earliestBeginDate == allowed })
+        precondition(!compactWorkIsDue(now: allowed.addingTimeInterval(-1)))
+        precondition(compactWorkIsDue(now: allowed) && compactWorkIsDue(now: six))
+        precondition(compactWorkIsDue(now: windowEnd(six).addingTimeInterval(-1)))
+        observeMissedDeadline(now: opened, source: "launch")
+        observeMissedDeadline(now: opened, source: "scene_activation")
+        let history = defaults.array(forKey: historyKey) as! [[String: String]]
+        precondition(history.count == 1 && history[0]["missed_target"] == stamp(six))
+        let details = history[0]["technical"]!
+        precondition(details.contains("checked_by=launch app_state=background"))
+        precondition(details.contains("last_verified=\(stamp(verified))"))
+        precondition(details.contains("last_callback=\(stamp(previousWake))"))
+        precondition(details.contains("last_callback_source=not_recorded"))
+        precondition(details.contains("foreground_catch_up_age_gate=not_met"))
+        precondition(details.contains("skip=no_in_window_callback_recorded"))
+        precondition(!compactWorkIsDue(now: windowEnd(six)))
+        precondition(!isDueOnOpenScreen(now: opened) && !compactWorkIsDue(now: callback))
+        precondition(defaults.object(forKey: lastAttemptKey) == nil)
+        precondition(defaults.object(forKey: lastTaskKey) as? Date == previousWake)
+        let next = defaults.object(forKey: deadlineKey) as! Date
+        precondition(next == calendar.date(byAdding: .day, value: 1, to: six)!)
+        precondition(missingSince() == six, "A real miss must survive the rollover")
+        precondition(warningDate(now: opened)! >= next)
+        precondition(earliestRequest(now: opened, deadline: next) == next.addingTimeInterval(-3600))
+
+        // A 09:01 callback falls within the other phone's 10:00 schedule.
+        let ten = six.addingTimeInterval(4 * 3600)
+        defaults.set(600, forKey: minutesKey)
+        defaults.set(ten, forKey: deadlineKey)
+        precondition(compactWorkIsDue(now: callback))
+        precondition(!isDueOnOpenScreen(now: opened))
+        defaults.set(540, forKey: minutesKey)
+        defaults.set(six.addingTimeInterval(3 * 3600), forKey: deadlineKey)
+        precondition(isDueOnOpenScreen(now: opened) && compactWorkIsDue(now: callback))
+
+        // A 05:00 target aligns with the 04:00–06:00 router observation
+        // period. A 23:14 verified renewal already covers this occurrence.
+        let five = six.addingTimeInterval(-3600)
+        let four = five.addingTimeInterval(-3600)
+        defaults.set(300, forKey: minutesKey)
+        defaults.set(five, forKey: deadlineKey)
+        precondition(advanceTarget(now: submitted) == calendar.date(byAdding: .day, value: 1, to: five)!)
+        precondition(!compactWorkIsDue(now: four.addingTimeInterval(120)))
+        // Without another late manual refresh, both requests can start at
+        // 04:00 the following morning. An earlier wake cannot consume it.
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: five)!
+        let evening = calendar.date(byAdding: .day, value: 1, to: submitted)!
+        let start = tomorrow.addingTimeInterval(-3600)
+        precondition(advanceTarget(now: evening) == tomorrow)
+        precondition(earliestRequest(now: evening, deadline: tomorrow) == start)
+        _ = submitRequests(now: evening, deadline: tomorrow, earliest: start)
+        let overnight = await BGTaskScheduler.shared.pendingTaskRequests()
+        precondition(overnight.count == 2 && overnight.allSatisfy { $0.earliestBeginDate == start })
+        precondition(!compactWorkIsDue(now: start.addingTimeInterval(-1)))
+        for minute in [0, 2, 4, 7] {
+            precondition(compactWorkIsDue(now: start.addingTimeInterval(Double(minute * 60))))
+        }
+        precondition(!compactWorkIsDue(now: tomorrow.addingTimeInterval(3600)))
+    }
+
     static func scenarios() async {
         typealias Bridge = LiveContainerRefreshBridge
         typealias Network = LiveContainerNetworkPreflight
+        await reportedWindows()
+        // iOS may expire either grant before the queued execute() can start.
+        // The receipt must survive, without a claim or a false refresh result.
+        for source in ["bgprocessing", "bgapprefresh"] {
+            setup(targetIn: -30)
+            let target = defaults.object(forKey: deadlineKey) as! Date
+            let received = Date().addingTimeInterval(-3)
+            let task: BGTask = source == "bgprocessing" ? BGProcessingTask() : BGAppRefreshTask()
+            handle(task, source: source, receivedAt: received)
+            task.expirationHandler?()
+            await spin(until: { !task.completions.isEmpty }, "unadmitted grant did not end")
+            precondition(task.completions == [false] && Bridge.calls == 0 && Network.checks == 0)
+            precondition(defaults.object(forKey: lastTaskKey) as? Date == received)
+            precondition(defaults.object(forKey: lastAttemptKey) == nil)
+            precondition(defaults.object(forKey: LiveContainerRefreshPolicy.usedTargetKey) == nil)
+            observeMissedDeadline(now: windowEnd(target), source: "scene_activation")
+            let rows = defaults.array(forKey: historyKey) as! [[String: String]]
+            precondition(rows.count == 1 && rows[0]["in_window_callback"] == "true")
+            let details = rows[0]["technical"]!
+            precondition(details.contains("in_window_\(source)=\(stamp(received))"))
+            precondition(details.contains("last_callback_source=\(source)"))
+            precondition(details.contains("skip=expired_before_admission"))
+            precondition(details.contains("foreground_catch_up_age_gate=no_verified_refresh"))
+        }
         // A background launch may recover prior records and schedule, but the
         // callback must own this run. A second grant must not end before it.
         setup(targetIn: -30)
@@ -112,11 +221,13 @@ extension LiveContainerAutoRefreshScheduler {
         recoverAfterLaunchOrResume()
         schedule()
         let late = BGProcessingTask()
-        handle(late, source: "bgprocessing")
+        let delivered = Date().addingTimeInterval(-2)
+        handle(late, source: "bgprocessing", receivedAt: delivered)
         await spin(until: { !late.completions.isEmpty }, "late grant did not complete")
         let history = defaults.array(forKey: historyKey) as? [[String: String]] ?? []
         precondition(late.completions == [true] && Bridge.calls == 0)
-        precondition(history.contains { $0["result"] == "missed_window" && $0["post_check_callback"] != nil })
+        precondition(history.contains { $0["result"] == "missed_window" &&
+            $0["post_check_callback"] == "bgprocessing at=\(stamp(delivered)) outside_window" })
 
         // A granted window is attempted once, even if the passive gate fails.
         for wifi in [false, true] {
@@ -182,6 +293,16 @@ extension LiveContainerAutoRefreshScheduler {
         precondition(BGTaskScheduler.shared.requests.count == 2 && Network.checks == 0)
         schedule(onSceneExit: true)
         precondition(BGTaskScheduler.shared.requests.count == 2)
+        let nextWindow = defaults.object(forKey: deadlineKey) as! Date
+        let evidence = windowEvidence(for: nextWindow)
+        precondition(evidence["scene_exit"]?.contains("reused_pending_pair=true") == true)
+        precondition(evidence["submission"]?.contains("bgapprefresh=accepted") == true)
+        precondition(evidence["queue_check"]?.contains("bgapprefresh=resubmitted") == true)
+        let snapshot = await scheduleSnapshot()
+        precondition(snapshot.details.contains("window_start=\(stamp(nextWindow.addingTimeInterval(-lead)))"))
+        precondition(snapshot.details.contains("window_end_exclusive=\(stamp(windowEnd(nextWindow)))"))
+        precondition(snapshot.details.contains("last_scene_exit=" + evidence["scene_exit"]!))
+        precondition(snapshot.details.contains("last_verified=not_recorded"))
 
         // A verified pre-mutation heartbeat error is allowed one retry in the
         // same run. The second attempt must recheck Wi-Fi and the tunnel.

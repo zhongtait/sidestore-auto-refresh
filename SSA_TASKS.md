@@ -979,3 +979,10 @@ Acceptance record: .audit\supervisor\acceptance.json (10 task record(s))
 | FORK-UI-602-ROWS | Dashboard and provider patches | Align expanded account rows, adapt secondary pages and separate adjacent actions | TEST_VERIFIED | 148 local tests passed. Check disclosure indentation, accessibility and navigation on iOS. |
 | FORK-UI-602-EXPIRY | Dashboard patch | Restore individual sideloaded cards with local expiry dates and adaptive countdown buttons | TEST_VERIFIED | 150 local tests passed. Check narrow displays, large type and refresh scope on iOS. |
 | FORK-SIGNIN-602 | IPA and signing reset patch | Restore upstream sign-in and compare the final login code with the pinned checkout | TEST_VERIFIED | 160 local tests passed. Device sign-in and refresh still need verification. |
+
+## Fork scheduled refresh
+
+| ID | Component | Task | State | Scope |
+|---|---|---|---|---|
+| FORK-NIGHT-602 | System delivery | Identify why a queued daily occurrence had no recorded callback | DISCOVERED | No attempt or loopback request was observed. The system scheduling decision remains unknown. |
+| FORK-WINDOW-602 | Scheduler and dashboard patches | Separate task receipt, admission, verification and missed-window checks, and repair premature reminders | TEST_VERIFIED | Local scheduler and UI tests with the v6.0.2 source. Native build and physical device checks are pending. |

@@ -810,10 +810,24 @@ class LaunchRefreshPolicyTests(unittest.TestCase):
             view = (root / patch.VIEW_PATH).read_text(encoding="utf-8")
             self.assertIn(patch.ADMISSION_V602_NEW, app)
             self.assertIn(patch.SCREEN_ACTIVE_NEW, app)
+            for source in ("bgprocessing", "bgapprefresh"):
+                self.assertEqual(app.count(f'handle(task, source: "{source}", receivedAt: receivedAt)'), 1)
             self.assertIn(patch.COPY_V602_NEW, view)
             self.assertIn(patch.CAPTION_NEW, view)
             self.assertFalse(patch.patch_repository(root))
             self.assertEqual(app, (root / patch.APP_PATH).read_text(encoding="utf-8"))
+
+    def test_earlier_v4_without_callback_observation_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            self.fixture(root)
+            self.assertTrue(patch.patch_repository(root))
+            path = root / patch.APP_PATH
+            old = path.read_text(encoding="utf-8").replace(patch.HANDLE_V602_NEW, patch.HANDLE_V602_OLD)
+            path.write_text(old, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "clean pinned checkout"):
+                patch.patch_repository(root)
+            self.assertEqual(old, path.read_text(encoding="utf-8"))
 
     def test_missing_or_duplicate_anchor_leaves_all_files_untouched(self):
         for change in ("missing", "duplicate", "partial"):

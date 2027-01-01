@@ -1222,3 +1222,22 @@ The workflow compares the patched sign-in sources with the pinned checkout befor
 Local checks are under `fork_signin_602` in SSA_EVIDENCE.json. Verify normal sign-in,
 any verification prompt and a subsequent refresh on the upgraded device. Keep main unchanged
 until the owner accepts the test build.
+
+## Nightly refresh on the v6.0.2 test branch
+
+FORK-NIGHT-602 remains `DISCOVERED`. Both requests were pending on the affected
+phone. The check after the window recorded no callback, and the last attempt
+predated the window. Retained tunnel records showed no request to the loopback
+addresses. The router sampled only part of the window. Both aliases passed
+later LAN tests. These observations cannot explain the iOS delivery decision.
+
+FORK-WINDOW-602 reached `TEST_VERIFIED`. The scheduler timestamps each callback
+before dispatch to the main actor. It records the receipt before the queued
+operation runs, including grants that expire before admission. The plan and
+missed-window details distinguish callback source, last attempt, verification
+and scene exit. Calendar history no longer claims a full day has elapsed.
+Verified renewals advance stale reminder dates. Daily and weekly windows,
+the four-day foreground catch-up rule and all verification checks are unchanged.
+
+See `fork_window_602` in SSA_EVIDENCE.json for local checks. Device validation
+still requires a real grant followed by an independently verified renewal.

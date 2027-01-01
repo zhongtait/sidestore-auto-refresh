@@ -80,6 +80,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertTrue(dashboard.patch_repository(self.root))
         shell, manager, settings, apps = self.views()
         self.assertFalse(dashboard.patch_repository(self.root))
+        self.assertFalse(launch.patch_repository(self.root))
         self.assertEqual(self.views(), [shell, manager, settings, apps])
         return_source = (self.root / dashboard.MULTITASK).read_text()
         self.assertIn("LCStyleGuestReturn((UIView<LCGuestReturnLayout> *)self)", return_source)
@@ -691,7 +692,7 @@ class RefreshDashboardTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
     def test_active_expiry_and_localized_schedule_states(self):
         dashboard.patch_repository(self.root)
-        shell, _, settings, _ = self.views()
+        shell, manager, settings, _ = self.views()
         catalog = json.loads(pinned("Resources/Localizable.xcstrings"))["strings"]
         for language in ("en", "zh-Hans", "zh-Hant", "he", "ru"):
             translations = {key: unit["value"] for key, entry in catalog.items()
@@ -707,6 +708,7 @@ class RefreshDashboardTests(unittest.TestCase):
                           + declaration(support, "public struct V3RefreshUncertaintyTicket") + "\n"
                           + declaration(support, "public enum V3RefreshUncertaintyAcknowledgmentPolicy") + "\n"
                           + dashboard.INTERFACE_COPY.read_text(encoding="utf-8") + "\n"
+                          + declaration(manager, "enum LiveContainerRefreshHistoryPresentation {") + "\n"
                           + declaration(shell, "extension V3SideStoreApp {") + "\n"
                           + declaration(shell, "enum LCAppValidity:") + "\n"
                           + declaration(shell, "enum V3HostSigningState:") + "\n"
@@ -931,6 +933,15 @@ enum V3SharedRefreshStore { static var isAvailable = true }
             precondition(!state.isEmpty && state != language.signingSummary(.refreshRequired))
             precondition(language.shortExpiry("12/25").contains("12/25"))
             precondition(language.deadlineChecked("07:16").contains("07:16"))
+            // The result snapshot outlives history. Neither the snapshot nor
+            // an older watchdog row proves that a whole day has elapsed.
+            typealias History = LiveContainerRefreshHistoryPresentation
+            let missed = language.ui(History.resultKey("missed_window"))
+            let row = History.title(source: "watchdog", result: "missed_window", language: language)
+            precondition(missed == language.ui("Refresh Deadline Missed"))
+            precondition(row.contains(missed) && row.contains(language.ui("Reminder")))
+            precondition(!row.contains(language.ui("No refresh for more than a day")))
+            precondition(History.resultKey("verified") == "Profile renewal verified")
             let times = language.refreshTimes(callback: nil, attempt: past)
             let formatted = LCAppValidity.dateText(past, language: language)
             precondition(language.lastVerified(formatted).contains(formatted))
