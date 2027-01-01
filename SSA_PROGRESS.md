@@ -1241,3 +1241,55 @@ the four-day foreground catch-up rule and all verification checks are unchanged.
 
 See `fork_window_602` in SSA_EVIDENCE.json for local checks. Device validation
 still requires a real grant followed by an independently verified renewal.
+
+## Settings and iPad layout on the v6.0.2 test branch
+
+FORK-UI-602-IPAD reached TEST_VERIFIED at b9c40cf. Settings uses a 28-point
+content minimum inside native Form rows, retaining a 44-point row minimum. Values
+and titles grow vertically when needed. The account summary uses two lines for a
+normal signed-in state. Setup Assistant joins Refresh & Connection, appearance
+and guest controls have their own group, and About has a separate section. The
+existing destination, binding and certificate route regression check passes.
+
+Home, Settings, refresh management and sixteen content pages use a centered
+760-point maximum width. The app library is capped at 1120 points. Sideloaded
+cards use as many 340-point columns as fit, falling back to one for accessibility
+sizes. The existing card colors, expiry dates, countdown actions and host refresh
+confirmation remain intact. Sign-in and prompt sources still match the official
+pin after the seven-patch composition.
+
+See fork_ui_602_settings_ipad in SSA_EVIDENCE.json and
+the UI review below. The macOS layout previews use real row
+and card components with display scaffolding. They are not iOS screenshots or
+device evidence. Keep main unchanged until the owner accepts the test IPA.
+
+### 设置与 iPad 布局检查
+
+本轮基于 v6.0.2 测试分支，代码提交为 b9c40cf。检查包含首页、应用列表与详情、刷新与历史记录、账户与证书、源与目录、配对与连接、服务与诊断、设置及返回按钮页面。
+
+#### 已修改
+
+| 问题 | 调整 |
+| --- | --- |
+| 设置行的内容高度与系统表单留白叠加，常规行显得过高 | 设置入口和账户信息行使用 28pt 内容最小高度，原生表单仍保留至少 44pt 的整行高度。长标题和值继续换行。 |
+| 顶部账户摘要占用三行，登录与签名提示重复 | 使用常规标题与一行签名摘要。异常状态继续显示对应提示。 |
+| 设置入口混在较大的分组中 | 设置助理归入「刷新与连接」，「应用与数据」和「外观与交互」分组显示，「关于」独立。 |
+| iPad 大窗口中，标题和值横跨整屏，阅读距离过长 | 首页、设置、刷新管理及证书、配对、连接、源、诊断等内容页采用居中布局，最大宽度 760pt。导航栏仍使用窗口宽度。 |
+| iPad 应用页的卡片拉得过宽 | 应用内容最大宽度 1120pt，侧载卡片按至少 340pt 的列宽自动排列。窗口缩小时减少列数，辅助功能大字体使用单列。 |
+
+原有到期卡片的圆角、完整日期、倒计时胶囊与刷新按钮继续保留。设置项绑定、开发者模式可见性、证书确认和刷新范围未作行为修改。打包后的登录与提示源码仍与官方固定版本比对。
+
+#### 检查结果
+
+- 125 项补丁测试、11 项完整性测试、17 项文档与仓库测试通过，共 153 项，无跳过。
+- SwiftUI 实际测量覆盖 320、375、600、744、768、1024、1194 和 1366pt 宽度。宽屏内容上限与居中位置通过测量，常规设置标签加表单留白后的高度为 44pt。
+- 设置入口测试比较修改前后的目标与绑定，确认原有功能入口完整。
+- 检查五种语言的设置布局预览，以及应用卡片的常规与上下排列布局，覆盖深浅色显示。设置预览用展示框架替代了原生表单外观和目标页面，应用预览使用实际卡片组件。
+- 七项打包补丁在干净的官方源码上完成组合，登录比对、已改 Swift 文件语法解析和补丁重复应用检查通过。
+- 扫描本项目的 UI 模板，未发现对正文使用单行截断、缩小字体或按整屏固定内容宽度的情况。固定图标宽度继续用于对齐。
+
+本机只有 macOS SDK，预览用于检查排版。iOS 编译状态记录在 SSA_EVIDENCE.json，iPhone 和 iPad 上的原生视觉效果、旋转、分屏切换及 VoiceOver 操作仍需真机确认。
+
+#### 设计依据
+
+本轮使用 Apple Design 技能的本地参考。Layout 的 Visual hierarchy 与 Adaptability 强调分组、对齐和按可用空间调整布局。Typography 的 Supporting Dynamic Type 要求大字体时允许增高或上下排列。Accessibility 的 Mobility 建议常用触控目标为 44 × 44pt。具体的 760pt 内容上限和 340pt 卡片列宽是本项目的布局选择。

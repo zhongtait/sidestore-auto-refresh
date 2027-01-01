@@ -986,3 +986,9 @@ Acceptance record: .audit\supervisor\acceptance.json (10 task record(s))
 |---|---|---|---|---|
 | FORK-NIGHT-602 | System delivery | Identify why a queued daily occurrence had no recorded callback | DISCOVERED | No attempt or loopback request was observed. The system scheduling decision remains unknown. |
 | FORK-WINDOW-602 | Scheduler and dashboard patches | Separate task receipt, admission, verification and missed-window checks, and repair premature reminders | TEST_VERIFIED | Local scheduler and UI tests with the v6.0.2 source. Native build and physical device checks are pending. |
+
+## Settings and iPad layout
+
+| ID | Component | Task | State | Scope |
+|---|---|---|---|---|
+| FORK-UI-602-IPAD | Dashboard patch | Compact Settings, regroup destinations and adapt forms and app cards to the window | TEST_VERIFIED | 153 local tests passed. Native iOS build and device validation are pending. |
