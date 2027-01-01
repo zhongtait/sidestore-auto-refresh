@@ -266,9 +266,11 @@ struct LCAdaptivePair<Leading: View, Trailing: View>: View {
 struct LCValueRow<Title: View, Value: View>: View {
     let title: Title
     let value: Value
+    var minimumHeight: CGFloat
 
-    init(_ title: Title, @ViewBuilder value: () -> Value) {
+    init(_ title: Title, minimumHeight: CGFloat = 44, @ViewBuilder value: () -> Value) {
         self.title = title
+        self.minimumHeight = minimumHeight
         self.value = value()
     }
 
@@ -280,7 +282,7 @@ struct LCValueRow<Title: View, Value: View>: View {
         }
         .multilineTextAlignment(.leading)
         .foregroundColor(.primary)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -294,6 +296,8 @@ struct LCListRow: View {
     var value: String? = nil
     var spokenValue: String? = nil
     var showsChevron = false
+    // Form adds its own vertical insets and maintains the full row hit area.
+    var minimumHeight: CGFloat = 44
 
     var body: some View {
         HStack(spacing: 12) {
@@ -302,7 +306,7 @@ struct LCListRow: View {
                     .frame(width: 24).foregroundColor(color).accessibilityHidden(true)
             }
             if let value {
-                LCValueRow(title) {
+                LCValueRow(title, minimumHeight: minimumHeight) {
                     Text(verbatim: value).accessibilityLabel(Text(verbatim: spokenValue ?? value))
                 }
             } else {
@@ -316,10 +320,23 @@ struct LCListRow: View {
         .lineLimit(nil)
         .multilineTextAlignment(.leading)
         .foregroundColor(.primary)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+// Keep bars and presentation owners full width while forms remain easy to scan
+// in an iPad window. Compact windows use all the available width.
+struct LCReadableContent: ViewModifier {
+    var maximumWidth: CGFloat = 760
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: maximumWidth)
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
     }
 }
 
@@ -407,6 +424,7 @@ private struct V3HomeView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .modifier(LCReadableContent())
             // Keep the link outside lazy rows so URLs also work when Home is scrolled.
             .background {
                 NavigationLink(isActive: $status.refreshPresented) {

@@ -23,5 +23,27 @@
         precondition(measure("配对状态", "配对文件可用", size: .accessibility5) > normal)
         precondition(measure("Pairing Status", "Unknown (last known: Pairing file available)", width: 205) > normal)
         precondition(measure("מצב", "זמין", direction: .rightToLeft) == normal)
+
+        // Form insets belong outside the content label. Verify the compact
+        // settings label still produces a full 44-point row with those insets.
+        let compact = LCListRow(title: Text("Connection"), icon: "network", minimumHeight: 28)
+            .padding(.vertical, 8).frame(minHeight: 44)
+        let compactRenderer = ImageRenderer(content: compact)
+        compactRenderer.proposedSize = ProposedViewSize(width: 280, height: nil)
+        precondition(compactRenderer.cgImage?.height == 44)
+
+        for width in [320, 375, 600, 744, 768, 1024, 1194, 1366] {
+            let content = Color(red: 1, green: 0, blue: 0)
+                .modifier(LCReadableContent()).frame(width: CGFloat(width), height: 80)
+            let renderer = ImageRenderer(content: content)
+            guard let image = renderer.cgImage else { fatalError("No readable content rendered") }
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let redColumns = (0..<image.width).filter { x in
+                guard let pixel = bitmap.colorAt(x: x, y: 40) else { return false }
+                return pixel.redComponent > 0.9 && pixel.greenComponent < 0.1
+            }
+            precondition(redColumns.count == min(width, 760), "Content width did not adapt to the window")
+            precondition(redColumns.first == (width - min(width, 760)) / 2, "Content is not centered")
+        }
     }
 }

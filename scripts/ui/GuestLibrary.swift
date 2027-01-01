@@ -36,6 +36,8 @@ private extension LCAppListView {
             }
         }
         .padding(.top, 8)
+        .frame(maxWidth: 1120)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder var categoryPicker: some View {

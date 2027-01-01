@@ -671,6 +671,8 @@ def patch_sidestore_sections(shell: str) -> str:
                                  ("Apple ID", "person.crop.circle.fill", 16),
                                  ("Team", "person.2.fill", 12), ("Signing", "signature", 12)):
         account = account_value_row(account, title, symbol, inset)
+        account = replace(account, f'LCValueRow(Text("{title}"))',
+                          f'LCValueRow(Text("{title}"), minimumHeight: 28)')
     # The date and the certificate destination belong to the same row. Only
     # show a date from a current snapshot, never an app's profile expiry here.
     date = region(account, '            if let date = status.certificateExpiration {',
@@ -739,6 +741,10 @@ def patch_settings(settings: str, home: str) -> str:
     settings = replace(settings, helper, helper + "\n    @StateObject private var fullResetAlert = YesNoHelper()")
     guard = "    func nukeSideStore() async {\n        guard let doRemove = await certificateRemoveAlert.open(), doRemove else {"
     settings = replace(settings, guard, guard.replace("certificateRemoveAlert", "fullResetAlert"))
+    settings = replace(settings, '            .id(selectedDisplayDirection == .rightToLeft)',
+                       r'''            .id(selectedDisplayDirection == .rightToLeft)
+            .environment(\.defaultMinListRowHeight, 44)
+            .modifier(LCReadableContent())''')
     settings = replace(settings, "    init() {\n        _certificateDataFound", r'''    @Binding private var showSources: Bool
     @Environment(\.dynamicTypeSize) private var settingsTypeSize
 
@@ -899,7 +905,8 @@ def patch_refresh(view: str) -> str:
         _route = route
     }
 """)
-    view = replace(view, '        .navigationTitle("SideStore refresh")', r'''        .navigationTitle("Refresh")
+    view = replace(view, '        .navigationTitle("SideStore refresh")', r'''        .modifier(LCReadableContent())
+        .navigationTitle("Refresh")
         .onChange(of: route.page) { _ in
             isSelectingHistory = false
             selectedHistoryIDs.removeAll()
@@ -1037,6 +1044,24 @@ def patch_repository(target_dir: Path) -> bool:
         REFRESH: patch_refresh(sources[REFRESH]),
         SETTINGS: patch_settings(sources[SETTINGS], home),
     }
+    # Restrict layout changes to these content pages. The upstream sign-in and
+    # operation/prompt owners are deliberately outside this presentation pass.
+    shell = patched[SHELL]
+    for name in ("V3SideStoreAppDetail", "V3SourcesView", "V3CatalogView", "V3CertificatesView",
+                 "V3DeveloperServicesView", "V3PairingView", "V3ConnectionView", "V3AnisetteView",
+                 "V3SideSignView", "V3CustomizationsView", "V3HealthView", "V3BackupsView",
+                 "V3SideJITView", "V3DiagnosticsView", "V3LogsView", "V3ExperimentalView"):
+        start = unique(shell, f"struct {name}: View {{")
+        end = shell.index("\n}\n", start) + len("\n}")
+        page = shell[start:end]
+        lines = page.splitlines()
+        layout = []
+        for line in lines:
+            if line.lstrip().startswith(".navigationTitle("):
+                layout.append(line[:len(line) - len(line.lstrip())] + ".modifier(LCReadableContent())")
+            layout.append(line)
+        shell = replace(shell, page, "\n".join(layout))
+    patched[SHELL] = shell
     for path, text in patched.items():
         (target_dir / path).write_text(text, encoding="utf-8")
     return True

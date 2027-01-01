@@ -173,6 +173,7 @@ struct LCAppExpiryInfo: View {
 
 struct V3InstalledAppsSection: View {
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var status: V3SideStoreStatusStore
     @EnvironmentObject private var refresh: LCManualRefresh
     var activity = LCRefreshActivity()
@@ -198,7 +199,9 @@ struct V3InstalledAppsSection: View {
                 // The first tick can be the start of this minute, before the snapshot.
                 let now = max(context.date, Date())
                 let progress = refresh.progressTitle(activity)
-                LazyVStack(spacing: 10) {
+                LazyVGrid(columns: typeSize.isAccessibilitySize
+                    ? [GridItem(.flexible(), alignment: .top)]
+                    : [GridItem(.adaptive(minimum: 340), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(apps) { app in
                         LCSideloadedCard(app: app, validity: LCAppValidity(app, now: now, stale: status.isStale),
                             enabled: !status.isStale && activity.canSelectApp &&

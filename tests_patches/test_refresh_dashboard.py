@@ -178,7 +178,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertNotIn(".minimumScaleFactor", headline)
         self.assertNotIn(".lineLimit(1)", headline)
         row = declaration(shell, "struct LCListRow:")
-        self.assertIn("LCValueRow(title)", row)
+        self.assertIn("LCValueRow(title, minimumHeight: minimumHeight)", row)
         self.assertIn("spokenValue ?? value", row)
         self.assertIn(".accessibilityElement(children: .combine)", row)
         for owner in (declaration(home, "private func refreshLink("), declaration(home, "private func shortcut("),
@@ -213,7 +213,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertEqual(declaration(shell, 'struct V3AccountSettings:').count('LCValueRow('), 4)
         row = declaration(shell, 'struct LCValueRow<') + declaration(shell, 'struct LCAdaptivePair<')
         for token in ('ViewThatFits(in: .horizontal)', 'VStack(alignment: .leading', '!typeSize.isAccessibilitySize',
-                      'alignment: .firstTextBaseline', 'alignment: .trailing', 'minHeight: 44',
+                      'alignment: .firstTextBaseline', 'alignment: .trailing', 'minimumHeight: CGFloat = 44',
                       '.lineLimit(nil)', '.accessibilityElement(children: .combine)'):
             self.assertIn(token, row)
 
@@ -222,7 +222,9 @@ class RefreshDashboardTests(unittest.TestCase):
         dashboard.patch_repository(self.root)
         shell = self.views()[0]
         source = self.root / 'layout.swift'
-        source.write_text('\n'.join(['import SwiftUI', declaration(shell, 'struct LCDetailText:'),
+        readable = declaration(shell, 'struct LCReadableContent:').replace(
+            'Color(uiColor: .systemGroupedBackground)', 'Color.gray.opacity(0.1)')
+        source.write_text('\n'.join(['import SwiftUI\nimport AppKit', readable, declaration(shell, 'struct LCDetailText:'),
                                       declaration(shell, 'struct LCAdaptivePair<'),
                                       declaration(shell, 'struct LCValueRow<'), declaration(shell, 'struct LCListRow:'),
                                       Path(__file__).with_name('status_layout.swift').read_text(encoding='utf-8')]),
@@ -489,7 +491,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn(".modifier(LCDetailText())", row)
         self.assertIn('ViewThatFits(in: .horizontal)', row)
         section = declaration(shell, "struct V3InstalledAppsSection:")
-        self.assertIn('LazyVStack(spacing: 10)', section)
+        self.assertIn('LazyVGrid(columns: typeSize.isAccessibilitySize', section)
         self.assertNotIn('Divider()', section)
         self.assertIn('.fill(cardColor.opacity(validity.urgent ? 0.14 : 0.11))', row)
         self.assertIn('case .remaining: return validity.urgent ? .orange : .blue', row)
@@ -630,7 +632,7 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("@Environment(\\.accessibilityReduceTransparency)", settings)
         self.assertNotIn("LinearGradient", declaration(settings, "var accountLink:"))
         self.assertIn("LCListRow(", declaration(settings, "func row(_ title:"))
-        self.assertIn("minHeight: 44", declaration(shell, "struct LCListRow:"))
+        self.assertIn("minimumHeight: CGFloat = 44", declaration(shell, "struct LCListRow:"))
         account = declaration(shell, "struct V3AccountSettings:")
         self.assertIn("if !status.isStale, status.activeCertificatePresent", account)
         self.assertNotIn(".lineLimit(1)", declaration(account, "case .account:\n            Section {"))

@@ -28,7 +28,10 @@ extension V3AppLanguage {
         copy("Refresh & Connection", "刷新与连接", "重新整理與連線", "רענון וחיבור", "Обновление и подключение")
     }
     var appsGroupTitle: String {
-        copy("Apps & Appearance", "应用与外观", "應用程式與外觀", "יישומים ומראה", "Приложения и оформление")
+        copy("Apps & Data", "应用与数据", "應用程式與資料", "יישומים ונתונים", "Приложения и данные")
+    }
+    var appearanceGroupTitle: String {
+        copy("Appearance & Interaction", "外观与交互", "外觀與互動", "מראה ואינטראקציה", "Оформление и управление")
     }
     var behaviorTitle: String {
         copy("App Behavior & Privacy", "应用行为与隐私", "應用程式行為與隱私", "התנהגות ופרטיות", "Поведение и приватность")
@@ -282,12 +285,6 @@ private extension LCSettingsView {
         } else {
             Section {
                 accountLink
-                Button {
-                    NSLog("[V3_SETUP] OPEN source=settings")
-                    sideStoreStatus.setupPresented = true
-                } label: {
-                    row(Text("Setup Assistant"), icon: "checklist", color: .teal)
-                }
             }
 
             Section {
@@ -302,6 +299,12 @@ private extension LCSettingsView {
                 } label: {
                     row(Text("Refresh, Schedule and History"), icon: "clock.arrow.circlepath", color: .indigo)
                 }
+                Button {
+                    NSLog("[V3_SETUP] OPEN source=settings")
+                    sideStoreStatus.setupPresented = true
+                } label: {
+                    row(Text("Setup Assistant"), icon: "checklist", color: .teal)
+                }
             } header: {
                 Text(verbatim: displayLanguage.refreshGroupTitle)
             }
@@ -315,6 +318,11 @@ private extension LCSettingsView {
             page(Text(verbatim: displayLanguage.behaviorTitle), icon: "hand.raised.fill", color: .teal) {
                 behavior
             }
+        } header: {
+            Text(verbatim: displayLanguage.appsGroupTitle)
+        }
+
+        Section {
             page(Text(verbatim: displayLanguage.interfaceTitle), icon: "paintbrush.fill",
                  color: .orange, value: displayLanguage.nativeName) {
                 V3LanguageSettingsSection()
@@ -326,7 +334,7 @@ private extension LCSettingsView {
                 row(Text(verbatim: displayLanguage.ui("Guest Controls")), icon: "chevron.backward.circle", color: .blue)
             }
         } header: {
-            Text(verbatim: displayLanguage.appsGroupTitle)
+            Text(verbatim: displayLanguage.appearanceGroupTitle)
         }
 
         Section {
@@ -360,11 +368,14 @@ private extension LCSettingsView {
                     developerSettings
                 }
             }
+        } header: {
+            Text("Advanced")
+        }
+
+        Section {
             page(Text("About"), icon: "info.circle.fill", color: .gray) {
                 about
             }
-        } header: {
-            Text("Advanced")
         } footer: {
             // LC_VERSION
         }
@@ -392,20 +403,21 @@ private extension LCSettingsView {
         let summary = accountStatus
         return NavigationLink {
             Form { sideStoreRows(.account) }
+                .modifier(LCReadableContent())
                 .navigationTitle("Account and Signing")
                 .navigationBarTitleDisplayMode(.inline)
         } label: {
             HStack(spacing: 12) {
                 if !settingsTypeSize.isAccessibilitySize {
                     Image(systemName: "person.crop.circle.fill")
-                        .font(.largeTitle)
+                        .font(.title2)
+                        .frame(width: 28)
                         .foregroundColor(.accentColor)
                         .accessibilityHidden(true)
                 }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Account and Signing").font(.title3.weight(.semibold))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Account and Signing").font(.body.weight(.semibold))
                     if summary.isSuccess {
-                        Text("Signed in").font(.subheadline).foregroundColor(.secondary)
                         signingStatus
                     } else {
                         Label {
@@ -417,7 +429,9 @@ private extension LCSettingsView {
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundColor(.primary)
             .accessibilityElement(children: .combine)
         }
     }
@@ -473,6 +487,7 @@ private extension LCSettingsView {
                              @ViewBuilder content: () -> Content) -> some View {
         NavigationLink {
             Form(content: content)
+                .modifier(LCReadableContent())
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
         } label: {
@@ -481,7 +496,7 @@ private extension LCSettingsView {
     }
 
     func row(_ title: Text, icon: String, color: Color, value: String? = nil) -> some View {
-        LCListRow(title: title, icon: icon, color: color, value: value)
+        LCListRow(title: title, icon: icon, color: color, value: value, minimumHeight: 28)
     }
 
     // Keep these buttons in the Form that owns the alerts and file importer.

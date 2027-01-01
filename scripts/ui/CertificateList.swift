@@ -23,6 +23,7 @@ private extension V3CertificatesView {
                 V3AccountSettings(betaUpdateState: .init(), idleTimeoutState: .init(), page: .account)
                     .environmentObject(status)
             }
+            .modifier(LCReadableContent())
             .navigationTitle("Account and Signing")
             .navigationBarTitleDisplayMode(.inline)
         } label: { EmptyView() }

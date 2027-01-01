@@ -188,6 +188,7 @@ private struct LCGuestReturnSettings: View {
         }
         .onChange(of: mode) { if $0 == 1 { returnStartsCollapsed = false } }
         .onChange(of: style) { _ in previewTab = false }
+        .modifier(LCReadableContent())
         .navigationTitle(Text(verbatim: language.ui("Guest Controls")))
         .navigationBarTitleDisplayMode(.inline)
     }
