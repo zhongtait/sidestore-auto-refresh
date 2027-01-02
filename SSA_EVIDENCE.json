@@ -2501,6 +2501,64 @@
     "layout_checks": "The SwiftUI test renders actual rows with explicit Form-like insets and verifies a 44-point compact row. It measures the actual readable-content modifier at 320, 375, 600, 744, 768, 1024, 1194 and 1366 points, including centered 760-point content on wide windows.",
     "scope": "Source audit covers Home, app library, refresh/history, account, certificate, source/catalog, pairing/connection, service, diagnostics and guest-control pages. macOS rendering and source checks do not establish native iPad appearance, rotation, VoiceOver behavior or physical-device refresh. Initial Swift invocations failed against the default SDK before selecting the installed compatible macOS SDK. No iOS SDK is installed locally. Main and the upstream sign-in flow remain unchanged."
   },
+  "fork_auto_refresh_602_review": {
+    "task": "FORK-AUTO-602-REVIEW",
+    "base_commit": "c0f8c024307460945671e6eeadfe3e928f3abe20",
+    "livecontainer_commit": "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34",
+    "retained_sidestore_commit": "0493ed8acaa99e52739037f3d1a9009894c13635",
+    "state": "TEST_VERIFIED",
+    "reproduced_behavior": [
+      "A stale database expiry can precede an unchanged device main-profile expiry while an extension advances the aggregate lifetime. c0f8c02 accepted this as host renewal.",
+      "A subsequent network preflight clears the latest verification manifest before any mutation and removes the previous run's displayed expiry override."
+    ],
+    "implementation": "SideStoreSupport observes the exact retained service's NSObject-based RefreshAppOperation and reflects only settled, named fields. It compares the main profile against the actual fully decoded pre-mutation device baseline and requires the service's existing exact post-install match and verified certificate. The independent retained expiry proof is bound to the installed profile, signed bundle and installation instance. Conclusive pre-mutation failures preserve it; unknown dispatched outcomes retire it. No pins, native device commands or signing checks change.",
+    "local_checks": [
+      {
+        "command": "CLANG_MODULE_CACHE_PATH=/private/tmp/ssa-clang-cache python3 -m unittest discover -s tests_patches -p 'test_*.py'",
+        "passed": 127,
+        "skipped": 0,
+        "scope": "Final full patch suite, including the optimized native observer/Swift adapter regression and durable-expiry display harness. It covers preflight failures with no manifest, complete no-mutation results, service-readiness failures after entering the bridge, and invalidation after an unknown dispatched outcome."
+      },
+      {
+        "command": "CLANG_MODULE_CACHE_PATH=/private/tmp/ssa-clang-cache python3 -m unittest tests_patches.test_launch_refresh_policy.PinnedSchedulerTests -v",
+        "passed": 1,
+        "skipped": 0,
+        "scope": "The real patched scheduler exercises network preflight, a no-verification pre-mutation result, a service-readiness failure after bridge entry, and invalidation after an unknown dispatched outcome."
+      },
+      {
+        "command": "set -e; for step in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock patch_cert_export_guidance patch_signing_state_reset patch_refresh_dashboard patch_router_loopback; do python3 scripts/$step.py /private/tmp/ssa-recheck-v602-final2; done",
+        "result": "All seven workflow patches applied at the exact LiveContainer pin and made no changes when reapplied."
+      },
+      {
+        "command": "python3 -B -m tests_patches.verify_upstream_signin /private/tmp/ssa-recheck-v602-final2",
+        "result": "Passed on composed inputs."
+      },
+      {
+        "command": "swiftc -frontend -parse for each changed Swift file in /private/tmp/ssa-recheck-v602-final2",
+        "parsed_files": 6
+      },
+      {
+        "command": "python3 -B ci/contracts/integrity/verify.py",
+        "reviewed_files": 255,
+        "result": "Passed with the existing manifest and pins unchanged."
+      },
+      {
+        "command": "python3 -B -m unittest discover -s tests/ci/integrity -p 'test_*.py'",
+        "passed": 11,
+        "skipped": 0
+      },
+      {
+        "command": "python3 -B -m unittest tests.test_documentation tests.test_repository",
+        "passed": 17,
+        "skipped": 0
+      },
+      {
+        "command": "git diff --check",
+        "result": "Passed."
+      }
+    ],
+    "scope": "TEST_VERIFIED covers 155 local tests with zero skips and the composed-source checks. The adapter relies on the pinned service's retained Swift field metadata and fails closed when it is unavailable or inconsistent. macOS harnesses do not establish the iOS binary's runtime behavior, signing success, system background delivery or device refresh. CI_VERIFIED, NATIVE_BUILD_VERIFIED, DEVICE_VERIFIED and RELEASE_READY are not established for these changes. DEVICE_VALIDATION_PENDING: GitHub Actions packaging and a physical-device retest remain pending."
+  },
   "limitations": [
     "Native builds and the experimental IPA are produced by GitHub CI, not on this Windows host; the final-head run 48185026974 succeeded and its IPA was validated.",
     "Windows-only suite failures are host limitations, not product regressions.",

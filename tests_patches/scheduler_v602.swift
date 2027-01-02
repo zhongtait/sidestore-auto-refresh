@@ -43,6 +43,7 @@ extension LiveContainerAutoRefreshScheduler {
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("liveContainerAutoRefresh") {
             defaults.removeObject(forKey: key)
         }
+        defaults.removeObject(forKey: V3RetainedHostProfileExpiry.key)
         activeRun = nil
         activeWork = nil
         openScreenDelay = 0
@@ -172,8 +173,22 @@ extension LiveContainerAutoRefreshScheduler {
     private static func checkHostRenewal() async {
         typealias Bridge = LiveContainerRefreshBridge
         let host = V3HostProfileRenewalProof.originalHostID
-        let previous = Date().addingTimeInterval(6 * 86400)
+        let previous = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 6 * 86400)
         let lastSuccess = Date().addingTimeInterval(-36 * 3600)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("host-expiry-\(UUID().uuidString).app")
+        try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let installedID = "installed.test.host"
+        let embeddedExpiration = previous.addingTimeInterval(-86400)
+        let embedded: [String: Any] = ["UUID": UUID().uuidString, "ApplicationIdentifierPrefix": ["PREFIX"],
+            "Entitlements": ["application-identifier": "PREFIX." + installedID], "ExpirationDate": embeddedExpiration]
+        try! PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": installedID], format: .xml, options: 0)
+            .write(to: root.appendingPathComponent("Info.plist"))
+        try! PropertyListSerialization.data(fromPropertyList: embedded, format: .xml, options: 0)
+            .write(to: root.appendingPathComponent("embedded.mobileprovision"))
+        let originalBundle = hostBundle
+        hostBundle = Bundle(url: root)!
+        defer { hostBundle = originalBundle; try? FileManager.default.removeItem(at: root) }
+        let binding = V3HostMainProfileReadback.installedBinding(bundle: hostBundle)!
         for (next, expected) in [(previous, "installedUnchanged"),
                                  (previous.addingTimeInterval(-60), "verificationFailed"),
                                  (nil, "acknowledgedUnverified"),
@@ -183,12 +198,21 @@ extension LiveContainerAutoRefreshScheduler {
             Bridge.after = {
                 let id = activeRun!.uuidString
                 var row = Bridge.successfulResult(host)
-                row["previous_expiration_date"] = previous
+                // The retained service has rebuilt this cache from the older IPA.
+                row["previous_expiration_date"] = embeddedExpiration
                 row["expiration_date"] = next
-                row["refreshed_date"] = Date()
-                defaults.set(["version": 2, "schema": "LiveContainerRefreshManifestV2",
-                    "run_id": id, "date": Date(), "requested_ids": [host], "expected_ids": [host],
-                    "skipped_ids": [String](), "results": [row]], forKey: verificationKey)
+                let issued = Date(), observed = issued.addingTimeInterval(0.1)
+                row["refreshed_date"] = issued
+                var manifest: [String: Any] = ["version": 2, "schema": "LiveContainerRefreshManifestV2",
+                    "run_id": id, "date": observed, "requested_ids": [host], "expected_ids": [host],
+                    "skipped_ids": [String](), "results": [row]]
+                if let next {
+                    manifest["host_main_profile_readback"] = ["version": 1, "run_id": id, "installed_binding": binding,
+                        "previous_expiration": previous, "expiration": next, "creation": issued,
+                        "certificate_expiration": previous.addingTimeInterval(86400),
+                        "before_at": issued.addingTimeInterval(-1), "after_at": observed]
+                }
+                defaults.set(manifest, forKey: verificationKey)
             }
             let task = BGProcessingTask()
             handle(task, source: "bgprocessing")
@@ -200,7 +224,8 @@ extension LiveContainerAutoRefreshScheduler {
             let stored = defaults.object(forKey: lastSuccessfulKey) as! Date
             precondition(verified ? stored > lastSuccess : stored == lastSuccess)
             let details = history.first!["technical"]!
-            precondition(details.contains("host_previous_recorded_expiration=\(stamp(previous))"))
+            precondition(details.contains("host_previous_recorded_expiration=\(stamp(embeddedExpiration))"))
+            precondition(details.contains("host_previous_device_expiration=\(next == nil ? "not_recorded" : stamp(previous))"))
             precondition(details.contains("host_expiration=\(next.map(stamp) ?? "not_recorded")"))
             precondition(details.contains("aggregate_renewal=extended"))
             precondition(details.contains("host_renewal=extended") == verified)
@@ -214,7 +239,65 @@ extension LiveContainerAutoRefreshScheduler {
             let targets = summary["target_diagnostics"] as! [[String: Any]]
             precondition((targets.first?["renewal"] as? String == "extended") == verified)
             precondition(defaults.object(forKey: nextRetryKey) == nil)
+            precondition((defaults.object(forKey: V3RetainedHostProfileExpiry.key) != nil) == verified)
         }
+        // Exercise actual beginRun + a network failure, after a completed host
+        // verification and before another dispatch. The current manifest is
+        // cleared, while the independently stored profile proof survives.
+        let retained = defaults.dictionary(forKey: V3RetainedHostProfileExpiry.key)!
+        defaults.set(Date().addingTimeInterval(-120), forKey: lastAttemptKey)
+        LiveContainerNetworkPreflight.wifi = false
+        await execute(source: "manual")
+        precondition(defaults.dictionary(forKey: verificationKey) == nil, "Preflight clears only the current manifest")
+        precondition(NSDictionary(dictionary: defaults.dictionary(forKey: V3RetainedHostProfileExpiry.key)!).isEqual(to: retained),
+                     "A network preflight failure must preserve the last verified host date")
+        precondition(V3RetainedHostProfileExpiry.expiration(retained, installedBinding: binding,
+            embeddedExpiration: embeddedExpiration,
+            refreshedDate: (retained["host_result"] as! [String: Any])["refreshed_date"] as? Date) != nil,
+            "Retained expiry remains bound to the installed host")
+        precondition(Bridge.calls == 1, "No refresh is dispatched without Wi-Fi")
+        LiveContainerNetworkPreflight.wifi = true
+        Bridge.after = nil
+        Bridge.during = {
+            let id = activeRun!.uuidString
+            let failure = CombinedFailure(operation: "refresh", stage: .command, code: .failed, id: id,
+                sourceStep: .provisioningProfileFetch)
+            defaults.set(["version": 2, "schema": "LiveContainerRefreshManifestV2",
+                "run_id": id, "date": Date(), "requested_ids": [host], "expected_ids": [host], "skipped_ids": [],
+                "results": [["bundle_id": host, "success": false, "failure": failure.wire,
+                    "verification": ["version": 1, "mutationDispatched": false, "installAcknowledged": false,
+                        "profileStore": "unavailable", "renewal": "unknown", "certificate": "unknown"]] as [String: Any]]],
+                forKey: verificationKey)
+            throw failure
+        }
+        await execute(source: "manual")
+        precondition(defaults.object(forKey: V3RetainedHostProfileExpiry.key) != nil,
+                     "A complete no-mutation result preserves the historical expiry")
+        Bridge.during = {
+            let id = activeRun!.uuidString
+            let failure = CombinedFailure(operation: "refresh", stage: .command, code: .failed, id: id,
+                sourceStep: .provisioningProfileFetch)
+            defaults.set(["version": 2, "schema": "LiveContainerRefreshManifestV2",
+                "run_id": id, "date": Date(), "requested_ids": [host], "expected_ids": [host], "skipped_ids": [],
+                "results": [["bundle_id": host, "success": false, "failure": failure.wire]] as [[String: Any]]],
+                forKey: verificationKey)
+            throw failure
+        }
+        await execute(source: "manual")
+        precondition(defaults.object(forKey: V3RetainedHostProfileExpiry.key) != nil,
+                     "A complete pre-mutation failure preserves the historical expiry without verification fields")
+        Bridge.during = {
+            throw CombinedFailure(operation: "refresh", stage: .serviceReadiness, code: .failed, id: activeRun!.uuidString)
+        }
+        await execute(source: "manual")
+        precondition(defaults.object(forKey: V3RetainedHostProfileExpiry.key) != nil,
+                     "A service readiness failure preserves expiry even after entering the refresh bridge")
+        // An uncertain dispatched mutation must retire that historical date.
+        Bridge.during = {
+            throw CombinedFailure(operation: "refresh", stage: .command, code: .failed, id: activeRun!.uuidString)
+        }
+        await execute(source: "manual")
+        precondition(defaults.object(forKey: V3RetainedHostProfileExpiry.key) == nil)
         // A genuinely replaced host uses its own installed-bundle readback.
         // An aggregate-only result must not take its place during recovery.
         let id = UUID().uuidString

@@ -404,6 +404,7 @@ func instant(_ value: String) -> Date {
         let issued = instant("2027-01-01T20:01:00Z")
         let verifiedAt = instant("2027-01-01T20:01:03Z")
         let expiry = instant("2027-01-08T20:01:00Z")
+        let binding = String(repeating: "a", count: 64)
         let row: [String: Any] = ["identifier": "host-row", "bundleID": hostID,
             "name": "LiveContainer", "version": "6.0.2", "certificateStatus": "valid",
             "isActive": true, "hasUpdate": false, "isHost": true,
@@ -416,26 +417,24 @@ func instant(_ value: String) -> Date {
                 "renewal": "extended", "certificate": "valid"]]
         let manifest: [String: Any] = ["version": 2, "schema": "LiveContainerRefreshManifestV2",
             "run_id": runID, "date": verifiedAt, "requested_ids": [hostID],
-            "expected_ids": [hostID], "skipped_ids": [String](), "results": [entry]]
-        let summary: [String: Any] = ["version": 2, "schema": "LiveContainerRefreshManifestSummaryV2",
-            "run_id": runID, "verified": true, "expected_count": 1, "result_count": 1,
-            "failed_count": 0, "evidence_version": 1, "renewal_outcome": "renewed",
-            "renewed_count": 1, "acknowledged_count": 1, "skipped_count": 0, "requested_count": 1]
-        let record: [String: Any] = ["run_id": runID, "state": "completed",
-            "terminal_intent": "verified", "health": "REFRESH_SUCCEEDED", "manifest_run_id": runID,
-            "manifest_summary": summary, "host_embedded_expiration": baseline]
-        let ledger: [String: Any] = [runID: record]
-        let resolved = LCHostProfileExpiry.resolving([app], manifest: manifest, ledger: ledger,
+            "expected_ids": [hostID], "skipped_ids": [String](), "results": [entry],
+            "host_main_profile_readback": ["version": 1, "run_id": runID, "installed_binding": binding,
+                "previous_expiration": baseline, "expiration": expiry, "creation": issued,
+                "certificate_expiration": expiry.addingTimeInterval(86400),
+                "before_at": issued.addingTimeInterval(-1), "after_at": verifiedAt]]
+        let retained = V3RetainedHostProfileExpiry.record(manifest, runID: runID,
+            embeddedExpiration: baseline, installedBinding: binding)!
+        let resolved = LCHostProfileExpiry.resolving([app], retained: retained, installedBinding: binding,
             activeRunID: nil, hostHandoffPending: false, uncertainMutationRunID: nil,
             identityStable: true, recoveryHold: false)
         precondition(resolved[0].lcVerifiedProfileExpiry == expiry)
         precondition(resolved[0].expirationDate == baseline)
 
-        func unchanged(_ candidate: V3SideStoreApp, manifest value: [String: Any]? = manifest,
+        func unchanged(_ candidate: V3SideStoreApp, saved value: [String: Any]? = retained,
                        active: String? = nil, handoff: Bool = false,
                        uncertain: String? = nil, stable: Bool = true, recovery: Bool = false,
-                       records: [String: Any] = ledger) -> Bool {
-            LCHostProfileExpiry.resolving([candidate], manifest: value, ledger: records,
+                       installed: String? = binding) -> Bool {
+            LCHostProfileExpiry.resolving([candidate], retained: value, installedBinding: installed,
                 activeRunID: active, hostHandoffPending: handoff,
                 uncertainMutationRunID: uncertain, identityStable: stable,
                 recoveryHold: recovery)[0].lcVerifiedProfileExpiry == nil
@@ -445,9 +444,12 @@ func instant(_ value: String) -> Date {
         precondition(unchanged(app, uncertain: runID))
         precondition(unchanged(app, stable: false))
         precondition(unchanged(app, recovery: true))
-        var missingBaseline = record
-        missingBaseline.removeValue(forKey: "host_embedded_expiration")
-        precondition(unchanged(app, records: [runID: missingBaseline]))
+        precondition(unchanged(app, saved: nil))
+        precondition(unchanged(app, installed: nil))
+        precondition(unchanged(app, installed: String(repeating: "b", count: 64)))
+        var missingBaseline = retained
+        missingBaseline.removeValue(forKey: "embedded_expiration")
+        precondition(unchanged(app, saved: missingBaseline))
         var staleRow = row
         staleRow["refreshedDate"] = issued.addingTimeInterval(1)
         let staleApp = V3SideStoreApp(staleRow)!
@@ -465,7 +467,25 @@ func instant(_ value: String) -> Date {
             "renewal": "extended", "certificate": "valid"]
         var falsePositive = manifest
         falsePositive["results"] = [unchangedHost]
-        precondition(unchanged(app, manifest: falsePositive))
+        precondition(V3RetainedHostProfileExpiry.record(falsePositive, runID: runID,
+            embeddedExpiration: baseline, installedBinding: binding) == nil)
+        var aggregateOnly = manifest
+        aggregateOnly.removeValue(forKey: "host_main_profile_readback")
+        precondition(V3RetainedHostProfileExpiry.record(aggregateOnly, runID: runID,
+            embeddedExpiration: baseline, installedBinding: binding) == nil)
+
+        // The latest attempt can clear its manifest and trim the old ledger.
+        // Historical validity remains usable independently of both.
+        let defaults = UserDefaults(suiteName: "host-expiry-test.\(UUID().uuidString)")!
+        defaults.set(retained, forKey: V3RetainedHostProfileExpiry.key)
+        defaults.removeObject(forKey: "liveContainerAutoRefreshVerification")
+        defaults.set([UUID().uuidString: ["state": "failed", "stage": "network"]],
+            forKey: "liveContainerAutoRefreshRunLedger")
+        let afterPreflightFailure = LCHostProfileExpiry.resolving([app],
+            retained: defaults.dictionary(forKey: V3RetainedHostProfileExpiry.key), installedBinding: binding,
+            activeRunID: nil, hostHandoffPending: false, uncertainMutationRunID: nil,
+            identityStable: true, recoveryHold: false)
+        precondition(afterPreflightFailure[0].lcDisplayExpiry == expiry)
     }
 }
 ''', encoding="utf-8")

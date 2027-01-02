@@ -117,8 +117,8 @@ def patch_shell(shell: str, home: str) -> str:
         '''        let refreshDefaults = V3SharedRefreshStore.defaults
         installedApps = LCHostProfileExpiry.resolving(
             (snapshot["installedApps"] as? [[String: Any]] ?? []).compactMap(V3SideStoreApp.init),
-            manifest: refreshDefaults.dictionary(forKey: "liveContainerAutoRefreshVerification"),
-            ledger: refreshDefaults.dictionary(forKey: "liveContainerAutoRefreshRunLedger") ?? [:],
+            retained: refreshDefaults.dictionary(forKey: V3RetainedHostProfileExpiry.key),
+            installedBinding: V3HostMainProfileReadback.installedBinding(bundle: Bundle.main),
             activeRunID: refreshDefaults.string(forKey: "liveContainerAutoRefreshActiveRunID"),
             hostHandoffPending: refreshDefaults.bool(forKey: "liveContainerAutoRefreshHostHandoff"),
             uncertainMutationRunID: refreshDefaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID"),
@@ -1054,6 +1054,7 @@ def patch_repository(target_dir: Path) -> bool:
                 and APP_LIBRARY.read_text(encoding="utf-8") in sources[SHELL]
                 and "var lcVerifiedProfileExpiry: Date?" in sources[SHELL]
                 and "LCHostProfileExpiry.resolving(" in sources[SHELL]
+                and "retained: refreshDefaults.dictionary(forKey: V3RetainedHostProfileExpiry.key)" in sources[SHELL]
                 and '"missed_window": "Refresh Deadline Missed"' in sources[REFRESH]
                 and "Text(verbatim: app.lcDisplayName)" in sources[REFRESH]):
             return False

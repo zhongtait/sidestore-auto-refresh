@@ -19,49 +19,26 @@ extension V3SideStoreApp {
     var lcDisplayExpiry: Date? { lcVerifiedProfileExpiry ?? expirationDate }
 }
 
-// Show a renewed host profile after SideStore rebuilds its cached expiry from
-// the install-time bundle profile. The override is scoped to one completed,
-// verified run and the exact profile creation date saved by SideStore.
+// A failed preflight changes the latest attempt, not the previously verified
+// profile lifetime. Read the retained proof bound to this exact installed host.
 enum LCHostProfileExpiry {
-    static func resolving(_ apps: [V3SideStoreApp], manifest: [String: Any]?,
-                          ledger: [String: Any], activeRunID: String?,
+    static func resolving(_ apps: [V3SideStoreApp], retained: [String: Any]?,
+                          installedBinding: String?, activeRunID: String?,
                           hostHandoffPending: Bool, uncertainMutationRunID: String?,
                           identityStable: Bool, recoveryHold: Bool) -> [V3SideStoreApp] {
         guard identityStable, !recoveryHold, !hostHandoffPending,
-              uncertainMutationRunID?.isEmpty != false,
-              let manifest, let runID = manifest["run_id"] as? String,
-              V3HomeRefreshVerificationPolicy.isVerified(manifest: manifest, ledger: ledger,
-                  activeRunID: activeRunID, hostHandoffPending: hostHandoffPending,
-                  uncertainMutationRunID: uncertainMutationRunID),
-              manifest["host_handoff"] as? Bool != true,
-              let record = ledger[runID] as? [String: Any],
-              let baseline = record["host_embedded_expiration"] as? Date,
-              valid(baseline),
-              let results = manifest["results"] as? [[String: Any]] else { return apps }
+              activeRunID?.isEmpty != false,
+              uncertainMutationRunID?.isEmpty != false else { return apps }
         let hosts = apps.indices.filter {
             apps[$0].bundleID == V3HostProfileRenewalProof.originalHostID
         }
         guard hosts.count == 1, apps[hosts[0]].isHost, apps[hosts[0]].isActive else { return apps }
-        let matchingResults = results.filter {
-            $0["bundle_id"] as? String == V3HostProfileRenewalProof.originalHostID &&
-                $0["success"] as? Bool == true
-        }
-        guard matchingResults.count == 1, let entry = matchingResults.first,
-              V3RefreshEvidencePolicy.profileEvidence(for: entry, in: manifest)?.isRenewed == true,
-              let issued = entry["refreshed_date"] as? Date, valid(issued),
-              let expiry = entry["expiration_date"] as? Date, valid(expiry), expiry > issued,
-              let manifestDate = manifest["date"] as? Date, valid(manifestDate),
-              issued <= manifestDate, expiry > manifestDate else { return apps }
         var resolved = apps
         let index = hosts[0]
-        guard resolved[index].expirationDate == baseline,
-              resolved[index].refreshedDate == issued else { return apps }
+        guard let expiry = V3RetainedHostProfileExpiry.expiration(retained, installedBinding: installedBinding,
+                embeddedExpiration: resolved[index].expirationDate, refreshedDate: resolved[index].refreshedDate) else { return apps }
         resolved[index].lcVerifiedProfileExpiry = expiry
         return resolved
-    }
-
-    private static func valid(_ date: Date) -> Bool {
-        date.timeIntervalSinceReferenceDate.isFinite && date > .distantPast && date < .distantFuture
     }
 }
 

@@ -1270,6 +1270,43 @@ build was attempted locally. GitHub Actions must still build and package the
 candidate, and the new display and false-positive guard need validation in the
 resulting app. See `fork_auto_refresh_602` in SSA_EVIDENCE.json.
 
+## Review follow-up for automatic host expiry
+
+The review of c0f8c02 reproduced two gaps in FORK-AUTO-602: the service's
+previous_expiration_date can be an older database cache, and a later network
+preflight clears the latest manifest used to display an already verified date.
+The earlier record remains historical evidence for its tested cases.
+
+FORK-AUTO-602-REVIEW is TEST_VERIFIED. SideStoreSupport observes the retained
+service's NSObject-based RefreshAppOperation and, after its terminal callback,
+reads its saved, fully decoded device baseline through bounded Swift reflection.
+It compares the main profile against the greatest prior compatible lifetime
+and caps both dates by the same verified certificate. The service's own exact
+post-install profile-store match, acknowledgment and certificate checks remain
+required. Missing fields, mismatched identity, incomplete readback and overlapping
+runs cannot establish renewal. This path uses neither native-symbol interception
+nor another device command. The retained SideStore binary and all source pins
+remain unchanged.
+
+The scheduler now stores a compact, validated host proof before releasing run
+ownership. It is independent of the current manifest and trimmed ledger, and
+bound to the installed profile, signed bundle identity and installation instance.
+A classified pre-mutation network or readiness failure preserves it, including
+failures reported after the host enters the refresh bridge. An uncertain
+dispatched mutation retires it. Active runs, handoff, recovery holds, unstable
+identity and installation changes suppress it. No raw profile, certificate or
+local path is included in the proof or copied diagnostics.
+
+All 127 patch tests, 11 integrity tests and 17 repository/document tests passed
+locally with zero skips. The observer and Swift adapter execute together in an
+optimized macOS harness, and the patched scheduler exercises actual preflight
+and terminal paths with OS/transport doubles. Seven packaging patches composed
+at the exact LiveContainer pin; repeated application, upstream sign-in comparison
+and parser checks for six Swift files passed. No native iOS build or physical-device
+verification has been performed for this follow-up. The pinned service's runtime
+field availability still needs validation in the resulting IPA. See
+fork_auto_refresh_602_review in SSA_EVIDENCE.json.
+
 ## Settings and iPad layout on the v6.0.2 test branch
 
 FORK-UI-602-IPAD reached TEST_VERIFIED at b9c40cf. Settings uses a 28-point

@@ -1013,9 +1013,12 @@ COMMAND_TIMING = """    // The durable uncertainty fence can outlive both the co
     }
 """
 
-# SideStore v6.0.2 reports a single renewal flag for the minimum lifetime of
-# the app and its extensions. The main profile dates travel separately. Check
-# them before the scheduler, recovery and the per-target UI accept that flag.
+# SideStore v6.0.2 reports an aggregate renewal flag and cached main dates.
+# Require the in-service observer's same-run main-profile device readback.
+HOST_PROFILE_TYPES = (Path(__file__).with_name("transport") / "HostProfileEvidence.swift").read_text(encoding="utf-8")
+HOST_PROFILE_OBSERVER = (Path(__file__).with_name("transport") / "HostProfileReadback.m").read_text(encoding="utf-8")
+HOST_SERVICE_READBACK = (Path(__file__).with_name("transport") / "HostProfileServiceReadback.swift").read_text(encoding="utf-8")
+
 HOST_EVIDENCE = r'''    public static func profileEvidence(for entry: [String: Any], in manifest: [String: Any]) -> V3RefreshProfileEvidence? {
         let reported = V3RefreshProfileEvidence(entry["verification"])
         guard entry["bundle_id"] as? String == V3HostProfileRenewalProof.originalHostID,
@@ -1024,19 +1027,8 @@ HOST_EVIDENCE = r'''    public static func profileEvidence(for entry: [String: A
         // Never upgrade evidence. Keep the service's wire record intact for
         // diagnostics. A host replacement has its own installed-bundle proof.
         var checked = reported.wire
-        if manifest["host_handoff"] as? Bool == true {
-            checked["renewal"] = "unknown"
-        } else if let previous = entry["previous_expiration_date"] as? Date,
-                  let next = entry["expiration_date"] as? Date,
-                  let observed = manifest["date"] as? Date,
-                  [previous, next, observed].allSatisfy({ $0 > .distantPast && $0 < .distantFuture }) {
-            if next <= observed || next < previous {
-                checked["renewal"] = "shortened"
-            } else if next == previous {
-                checked["renewal"] = "unchanged"
-            } else {
-                return reported
-            }
+        if let proof = V3HostMainProfileReadback(manifest, entry: entry) {
+            checked["renewal"] = proof.renewal
         } else {
             checked["renewal"] = "unknown"
         }
@@ -1044,7 +1036,14 @@ HOST_EVIDENCE = r'''    public static func profileEvidence(for entry: [String: A
     }'''
 
 SUPPORT_EDITS = (
-    ("public enum V3RefreshEvidencePolicy {", "public enum V3RefreshEvidencePolicy {\n" + HOST_EVIDENCE, 1),
+    ("// V3_HOST_COMMAND_BRIDGE_V1", HOST_SERVICE_READBACK + "\n// V3_HOST_COMMAND_BRIDGE_V1", 1),
+    ("public enum V3RefreshEvidencePolicy {", HOST_PROFILE_TYPES + "\npublic enum V3RefreshEvidencePolicy {\n" + HOST_EVIDENCE, 1),
+    ('        if let date = manifest["date"] as? Date { result["date"] = date }',
+     '''        if let date = manifest["date"] as? Date { result["date"] = date }
+        if let host = entries.first(where: { $0["bundle_id"] as? String == V3HostProfileRenewalProof.originalHostID }),
+           let proof = V3HostMainProfileReadback(manifest, entry: host) {
+            result["host_main_profile_readback"] = proof.wire
+        }''', 1),
     ('entry["success"] as? Bool == true && (V3RefreshProfileEvidence(entry["verification"])?.isRenewed == true ||',
      'entry["success"] as? Bool == true && (profileEvidence(for: entry, in: manifest)?.isRenewed == true ||', 1),
     ('guard let evidence = V3RefreshProfileEvidence(entry["verification"]) else { return false }',
@@ -1998,10 +1997,13 @@ HOST_DETAILS = r'''    // Keep the dates belonging to this run. The installed-ap
         }
         let reported = V3RefreshProfileEvidence(host["verification"])
         let checked = V3RefreshEvidencePolicy.profileEvidence(for: host, in: manifest)
+        let readback = V3HostMainProfileReadback(manifest, entry: host)
         return "host_source=profile_store profile_store=\(reported?.profileStore ?? "unknown")" +
             " aggregate_renewal=\(reported?.renewal ?? "unknown") host_renewal=\(checked?.renewal ?? "unknown")" +
             "\nhost_previous_recorded_expiration=\(date(host["previous_expiration_date"]))" +
-            " host_refreshed=\(date(host["refreshed_date"])) host_expiration=\(date(host["expiration_date"]))"
+            " host_refreshed=\(date(host["refreshed_date"])) host_expiration=\(date(host["expiration_date"]))" +
+            "\nhost_previous_device_expiration=\(date(readback?.previous))" +
+            " host_device_expiration=\(date(readback?.expiration))"
     }'''
 
 APP_V602_EDITS = (
@@ -2023,6 +2025,40 @@ APP_V602_EDITS = (
      '            runRecord["host_embedded_expiration"] = expiration\n'
      '        }\n'
      '        runRecord["state"] = "verifying"\n        runRecord["terminal_intent"] = "verified"', 1),
+    ('        runRecord["terminal_intent"] = "verified"\n        runRecord["updated_at"] = Date().timeIntervalSince1970\n        saveRunRecord(runRecord, runID: runID)',
+     '''        runRecord["terminal_intent"] = "verified"
+        runRecord["updated_at"] = Date().timeIntervalSince1970
+        saveRunRecord(runRecord, runID: runID)
+        // Persist validity before relinquishing ownership. A background finish
+        // need not wait for the UI, and a later run cannot erase this evidence.
+        if let retained = V3RetainedHostProfileExpiry.record(manifest, runID: runID,
+                embeddedExpiration: runRecord["host_embedded_expiration"] as? Date,
+                installedBinding: V3HostMainProfileReadback.installedBinding(bundle: hostBundle)) {
+            defaults.set(retained, forKey: V3RetainedHostProfileExpiry.key)
+        } else if (manifest["expected_ids"] as? [String])?.contains(V3HostProfileRenewalProof.originalHostID) == true {
+            defaults.removeObject(forKey: V3RetainedHostProfileExpiry.key)
+        }''', 1),
+    ('        let currentManifest = (runRecord["manifest"] as? [String: Any]) ?? defaults.dictionary(forKey: verificationKey)',
+     '''        let currentManifest = (runRecord["manifest"] as? [String: Any]) ?? defaults.dictionary(forKey: verificationKey)
+        // A classified pre-mutation failure remains conclusive even when it
+        // arrives through the refresh bridge and has no terminal manifest.
+        let preMutationFailure = V3RefreshEvidencePolicy.isPreMutationFailure(stage: structured.stage.rawValue,
+            sourceStep: structured.sourceStep?.rawValue)
+        let noMutation = currentManifest.map { manifest in
+            CombinedVerification.hasCompleteTerminalResults(manifest, runID: runID) &&
+                (manifest["results"] as? [[String: Any]])?.allSatisfy { entry in
+                    if let evidence = V3RefreshProfileEvidence(entry["verification"]) {
+                        return !evidence.mutationDispatched
+                    }
+                    guard entry["success"] as? Bool == false,
+                          let wire = entry["failure"] as? [String: Any],
+                          let failure = CombinedFailure.decode(wire, expectedID: runID),
+                          failure.operation == "refresh" else { return false }
+                    return V3RefreshEvidencePolicy.isPreMutationFailure(stage: failure.stage.rawValue,
+                        sourceStep: failure.sourceStep?.rawValue)
+                } == true
+        } ?? false
+        if !preMutationFailure && !noMutation { defaults.removeObject(forKey: V3RetainedHostProfileExpiry.key) }''', 1),
     (LEAD_V602_OLD, "        return 60 * 60", 1),
     (POLICY_OLD, POLICY_NEW, 1),
     ("enum LiveContainerVPNRefreshRecoveryPolicy {", HEARTBEAT_RETRY_POLICY + "\n\nenum LiveContainerVPNRefreshRecoveryPolicy {", 1),
@@ -2073,7 +2109,18 @@ VIEW_V602_EDITS = (
 APP_PATH = Path("LiveContainerSwiftUI/App/AppDelegate.swift")
 VIEW_PATH = Path("LiveContainerSwiftUI/Views/Settings/LCEmbeddedSideStoreRefreshView.swift")
 SUPPORT_PATH = Path("SideStoreSupport/SideStore.swift")
-PATCHES = {APP_PATH: APP_V602_EDITS, VIEW_PATH: VIEW_V602_EDITS, SUPPORT_PATH: SUPPORT_EDITS}
+CLIENT_PATH = Path("SideStoreSupport/XPCClient.m")
+CLIENT_EDITS = (
+    ("void installSideStoreHooks(void);",
+     "void installSideStoreHooks(void);\n// " + MARKER + "\n" + HOST_PROFILE_OBSERVER, 1),
+    ("        [service refreshForHost:runID admissionID:dispatchAdmissionID progress:^(double value) {",
+     "        id hostProfileReadback = LCBeginHostProfileReadback(runID);\n"
+     "        [service refreshForHost:runID admissionID:dispatchAdmissionID progress:^(double value) {", 1),
+    ("            [server finishHostRefresh:error runID:runID admissionID:dispatchAdmissionID verification:verification];",
+     "            NSData *observedVerification = LCFinishHostProfileReadback(hostProfileReadback, verification);\n"
+     "            [server finishHostRefresh:error runID:runID admissionID:dispatchAdmissionID verification:observedVerification];", 1),
+)
+PATCHES = {APP_PATH: APP_V602_EDITS, VIEW_PATH: VIEW_V602_EDITS, SUPPORT_PATH: SUPPORT_EDITS, CLIENT_PATH: CLIENT_EDITS}
 
 
 def patch_repository(target_dir: Path) -> bool:
@@ -2081,6 +2128,10 @@ def patch_repository(target_dir: Path) -> bool:
     if (all(MARKER in text for text in sources.values())
             and HANDLE_V602_NEW in sources[APP_PATH] and COPY_V602_NEW in sources[VIEW_PATH]
             and HOST_EVIDENCE in sources[SUPPORT_PATH] and HOST_DETAILS in sources[APP_PATH]
+            and HOST_PROFILE_TYPES in sources[SUPPORT_PATH] and HOST_PROFILE_OBSERVER in sources[CLIENT_PATH]
+            and HOST_SERVICE_READBACK in sources[SUPPORT_PATH]
+            and 'V3RetainedHostProfileExpiry.record(manifest, runID: runID,' in sources[APP_PATH]
+            and 'LCFinishHostProfileReadback(hostProfileReadback, verification)' in sources[CLIENT_PATH]
             and 'runRecord["host_embedded_expiration"] = expiration' in sources[APP_PATH]
             and 'V3RefreshEvidencePolicy.profileEvidence(for: $0, in: manifest)' in sources[APP_PATH]
             and all(callback_edits(source)[1] in sources[APP_PATH] for source in ("bgprocessing", "bgapprefresh"))):

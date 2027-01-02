@@ -987,6 +987,7 @@ Acceptance record: .audit\supervisor\acceptance.json (10 task record(s))
 | FORK-NIGHT-602 | System delivery | Identify why a queued daily occurrence had no recorded callback | DISCOVERED | No attempt or loopback request was observed. The system scheduling decision remains unknown. |
 | FORK-WINDOW-602 | Scheduler and dashboard patches | Separate task receipt, admission, verification and missed-window checks, and repair premature reminders | TEST_VERIFIED | Local scheduler and UI tests with the v6.0.2 source. Native build and physical device checks are pending. |
 | FORK-AUTO-602 | Automatic refresh evidence and expiry display | Reject aggregate-only host renewal claims and show the run-verified profile-store expiry | TEST_VERIFIED | Local Swift harnesses reproduce the aggregate false-positive and stale bundled-expiry display. Read-only device evidence indicates the reported automatic run did renew the main profile. GitHub Actions build and a device retest remain pending. |
+| FORK-AUTO-602-REVIEW | Host evidence and retained expiry | Replace cached before-dates with the actual operation's device baseline, and retain verified expiry across pre-mutation failures | TEST_VERIFIED | Follow-up to c0f8c02. 155 local tests passed with zero skips (127 patch, 11 integrity, 17 repository/documentation), including the optimized Objective-C/Swift observer and scheduler regressions. Seven-patch composition, login comparison and six Swift parser checks pass. iOS build and device validation remain pending. |
 
 ## Settings and iPad layout
 
