@@ -1242,6 +1242,34 @@ the four-day foreground catch-up rule and all verification checks are unchanged.
 See `fork_window_602` in SSA_EVIDENCE.json for local checks. Device validation
 still requires a real grant followed by an independently verified renewal.
 
+## Automatic refresh success evidence and expiry display on the v6.0.2 test branch
+
+The read-only installed-profile check changed the diagnosis for the reported
+run. It found the install-time embedded profile expiring at 2027-01-08
+22:50:48 +08:00 and a profile-store entry for the same main application
+expiring at 2027-01-09 04:01:00 +08:00. The latter is later by 5 hours,
+10 minutes and 12 seconds, consistent with the recorded 04:01 automatic run
+actually renewing the main profile. The stale date on Home therefore did not
+show that this automatic refresh failed. It exposed a display source problem.
+
+Separately, source review found that SideStore's renewal flag can reflect the
+minimum lifetime across an application and its extensions. The local Swift
+regression harness reproduces the case where an extension moves that minimum
+while the main profile expiry stays unchanged. The patched evidence policy now
+checks the main application's own before/after dates before accepting the
+aggregate flag. The dashboard only substitutes a profile-store expiry for the
+cached bundle expiry when the same run, ledger, identity and returned app
+snapshot agree. It labels the verified profile-store date and retains the
+install-time package profile date for comparison.
+
+All 126 patch tests passed locally, including executable Swift logic harnesses.
+The seven packaging patches replayed cleanly against the pinned v6.0.2 source,
+the sign-in comparison passed, 11 integrity tests and 17 repository/document
+tests passed, and six modified Swift source files parsed. No IPA or native app
+build was attempted locally. GitHub Actions must still build and package the
+candidate, and the new display and false-positive guard need validation in the
+resulting app. See `fork_auto_refresh_602` in SSA_EVIDENCE.json.
+
 ## Settings and iPad layout on the v6.0.2 test branch
 
 FORK-UI-602-IPAD reached TEST_VERIFIED at b9c40cf. Settings uses a 28-point

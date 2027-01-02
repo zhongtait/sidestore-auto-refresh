@@ -810,6 +810,7 @@ class LaunchRefreshPolicyTests(unittest.TestCase):
             view = (root / patch.VIEW_PATH).read_text(encoding="utf-8")
             self.assertIn(patch.ADMISSION_V602_NEW, app)
             self.assertIn(patch.SCREEN_ACTIVE_NEW, app)
+            self.assertIn('runRecord["host_embedded_expiration"] = expiration', app)
             for source in ("bgprocessing", "bgapprefresh"):
                 self.assertEqual(app.count(f'handle(task, source: "{source}", receivedAt: receivedAt)'), 1)
             self.assertIn(patch.COPY_V602_NEW, view)

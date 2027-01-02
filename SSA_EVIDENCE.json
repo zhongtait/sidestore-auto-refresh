@@ -2410,6 +2410,54 @@
       "limits": "The router counters aggregate all clients. They cover only part of the missed window. No device scheduler trace identifies a reason for the missing callback. The newly patched code has not been device-tested."
     }
   },
+  "fork_auto_refresh_602": {
+    "task": "FORK-AUTO-602",
+    "branch": "rebase/upstream-v6.0.2",
+    "base_commit": "fb502eefbd354d9d4f1242c628255357a5facfdf",
+    "livecontainer_commit": "3a56f3bef31f9bd5db2a30e6a5be289fa328cb34",
+    "state": "TEST_VERIFIED",
+    "local_checks": [
+      {
+        "command": "SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk CLANG_MODULE_CACHE_PATH=/private/tmp/ssa-clang-cache python3 -B -m unittest discover -s tests_patches -p 'test_*.py' -v",
+        "passed": 126,
+        "skipped": 0,
+        "result": "All patch tests passed, including Swift logic harnesses compiled and executed locally. No product or IPA build was run."
+      },
+      {
+        "command": "python3 -B ci/contracts/integrity/verify.py",
+        "result": "Passed; 255 reviewed files and exact workflow inventory verified."
+      },
+      {
+        "command": "python3 -B -m unittest discover -s tests/ci/integrity -p '*.py'",
+        "passed": 11,
+        "skipped": 0
+      },
+      {
+        "command": "python3 -B -m unittest tests.test_documentation tests.test_repository",
+        "passed": 17,
+        "skipped": 0
+      },
+      {
+        "command": "for step in patch_guest_orientation patch_launch_refresh_policy patch_refresh_recovery_deadlock patch_cert_export_guidance patch_signing_state_reset patch_refresh_dashboard patch_router_loopback; do python3 -B scripts/$step.py /private/tmp/lc-refresh-expiry-pinned || exit 1; done",
+        "result": "All seven patches applied to a clean detached worktree at the exact LiveContainer pin. Launch and dashboard patches were idempotent on reapplication."
+      },
+      {
+        "command": "git -C /private/tmp/lc-refresh-expiry-pinned diff --name-only -- '*.swift' | while IFS= read -r file; do swiftc -frontend -parse /private/tmp/lc-refresh-expiry-pinned/$file || exit 1; done",
+        "parsed_files": 6
+      },
+      {
+        "command": "python3 -B -m tests_patches.verify_upstream_signin /private/tmp/lc-refresh-expiry-pinned",
+        "result": "Passed on the composed Swift inputs."
+      },
+      {
+        "command": "git diff --check",
+        "result": "Passed."
+      }
+    ],
+    "reproduced_behavior": "A passing Swift harness supplies an extended aggregate renewal observation while the main application's expiration is unchanged. The new policy rejects that outcome. A second harness path only presents a profile-store expiry after a matching completed run and consistent installed-app snapshot, while retaining the embedded package expiry as a labeled comparison.",
+    "device_evidence": "A read-only check found the main application's install-time embedded profile expiring at 2027-01-08 22:50:48 +08:00 and a profile-store entry for the same application expiring at 2027-01-09 04:01:00 +08:00. This supports that the reported 04:01 automatic run renewed the main profile. The Home date was stale and did not establish refresh failure. No device mutation was performed.",
+    "scope": "TEST_VERIFIED applies to local scripts and Swift logic harnesses only. The extension-aggregate false positive was reproduced with controlled inputs, not identified as the cause of the reported device run. No native iOS build was run locally. GitHub Actions packaging and validation of the new dashboard on-device remain pending."
+  },
   "fork_ui_602_settings_ipad": {
     "task": "FORK-UI-602-IPAD",
     "branch": "rebase/upstream-v6.0.2",

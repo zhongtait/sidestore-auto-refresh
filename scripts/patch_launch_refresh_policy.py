@@ -1013,7 +1013,46 @@ COMMAND_TIMING = """    // The durable uncertainty fence can outlive both the co
     }
 """
 
+# SideStore v6.0.2 reports a single renewal flag for the minimum lifetime of
+# the app and its extensions. The main profile dates travel separately. Check
+# them before the scheduler, recovery and the per-target UI accept that flag.
+HOST_EVIDENCE = r'''    public static func profileEvidence(for entry: [String: Any], in manifest: [String: Any]) -> V3RefreshProfileEvidence? {
+        let reported = V3RefreshProfileEvidence(entry["verification"])
+        guard entry["bundle_id"] as? String == V3HostProfileRenewalProof.originalHostID,
+              let reported, reported.isRenewed else { return reported }
+
+        // Never upgrade evidence. Keep the service's wire record intact for
+        // diagnostics. A host replacement has its own installed-bundle proof.
+        var checked = reported.wire
+        if manifest["host_handoff"] as? Bool == true {
+            checked["renewal"] = "unknown"
+        } else if let previous = entry["previous_expiration_date"] as? Date,
+                  let next = entry["expiration_date"] as? Date,
+                  let observed = manifest["date"] as? Date,
+                  [previous, next, observed].allSatisfy({ $0 > .distantPast && $0 < .distantFuture }) {
+            if next <= observed || next < previous {
+                checked["renewal"] = "shortened"
+            } else if next == previous {
+                checked["renewal"] = "unchanged"
+            } else {
+                return reported
+            }
+        } else {
+            checked["renewal"] = "unknown"
+        }
+        return V3RefreshProfileEvidence(checked)
+    }'''
+
 SUPPORT_EDITS = (
+    ("public enum V3RefreshEvidencePolicy {", "public enum V3RefreshEvidencePolicy {\n" + HOST_EVIDENCE, 1),
+    ('entry["success"] as? Bool == true && (V3RefreshProfileEvidence(entry["verification"])?.isRenewed == true ||',
+     'entry["success"] as? Bool == true && (profileEvidence(for: entry, in: manifest)?.isRenewed == true ||', 1),
+    ('guard let evidence = V3RefreshProfileEvidence(entry["verification"]) else { return false }',
+     'guard let evidence = profileEvidence(for: entry, in: manifest) else { return false }', 1),
+    ('let evidence = entries.compactMap { V3RefreshProfileEvidence($0["verification"]) }',
+     'let evidence = entries.compactMap { profileEvidence(for: $0, in: manifest) }', 1),
+    ('            let evidence = V3RefreshProfileEvidence(entry["verification"])\n            let failure =',
+     '            let evidence = V3RefreshEvidencePolicy.profileEvidence(for: entry, in: manifest)\n            let failure =', 1),
     (CALLBACK_OLD, CALLBACK_RECEIPT + "\n" + CALLBACK_OLD, 1),
     ("        var backoff = V3ServiceReadinessBackoff()",
      "        var backoff = V3ServiceReadinessBackoff()\n        var nextProbe: Task<Void, Never>?", 1),
@@ -1941,7 +1980,49 @@ LEAD_V602_OLD = """        switch frequency {
         default: return 60 * 60
         }"""
 
+HOST_DETAILS = r'''    // Keep the dates belonging to this run. The installed-app snapshot
+    // can be rebuilt from the embedded profile on the next service launch.
+    private static func hostProfileDetails(_ manifest: [String: Any]?, runID: String) -> String? {
+        guard let manifest, CombinedVerification.hasCompleteTerminalResults(manifest, runID: runID),
+              let results = manifest["results"] as? [[String: Any]],
+              let host = results.first(where: { $0["bundle_id"] as? String == V3HostProfileRenewalProof.originalHostID }),
+              host["success"] as? Bool == true else { return nil }
+        func date(_ value: Any?) -> String {
+            guard let date = value as? Date, date > .distantPast, date < .distantFuture else { return "not_recorded" }
+            return stamp(date)
+        }
+        if V3HostProfileRenewalProof.matches(manifest, entry: host, runID: runID),
+           let proof = manifest["host_profile_verification"] as? [String: Any] {
+            return "host_source=installed_bundle host_previous_expiration=\(date(proof["previous_expiration"]))" +
+                " host_expiration=\(date(proof["observed_expiration"]))"
+        }
+        let reported = V3RefreshProfileEvidence(host["verification"])
+        let checked = V3RefreshEvidencePolicy.profileEvidence(for: host, in: manifest)
+        return "host_source=profile_store profile_store=\(reported?.profileStore ?? "unknown")" +
+            " aggregate_renewal=\(reported?.renewal ?? "unknown") host_renewal=\(checked?.renewal ?? "unknown")" +
+            "\nhost_previous_recorded_expiration=\(date(host["previous_expiration_date"]))" +
+            " host_refreshed=\(date(host["refreshed_date"])) host_expiration=\(date(host["expiration_date"]))"
+    }'''
+
 APP_V602_EDITS = (
+    ('V3RefreshProfileEvidence($0["verification"])?.isRenewed == true',
+     'V3RefreshEvidencePolicy.profileEvidence(for: $0, in: manifest)?.isRenewed == true', 2),
+    ("    private static func runLedger() -> [String: [String: Any]] {",
+     HOST_DETAILS + "\n\n    private static func runLedger() -> [String: [String: Any]] {", 1),
+    ('"verified" : renewalOutcome.rawValue, detail: terminalDetail)',
+     '"verified" : renewalOutcome.rawValue, detail: terminalDetail,\n'
+     '               technical: hostProfileDetails(manifest, runID: runID))', 1),
+    ('record(source: source, result: evidenceOutcome?.rawValue ?? result, detail: safeMessage)',
+     'record(source: source, result: evidenceOutcome?.rawValue ?? result, detail: safeMessage,\n'
+     '               technical: hostProfileDetails(currentManifest, runID: runID))', 1),
+    ('        runRecord["manifest"] = manifest\n        runRecord["state"] = "verifying"\n        runRecord["terminal_intent"] = "verified"',
+     '        runRecord["manifest"] = manifest\n'
+     '        if let baseline = defaults.dictionary(forKey: hostBaselineKey),\n'
+     '           baseline["run_id"] as? String == runID,\n'
+     '           let expiration = baseline["expiration"] as? Date {\n'
+     '            runRecord["host_embedded_expiration"] = expiration\n'
+     '        }\n'
+     '        runRecord["state"] = "verifying"\n        runRecord["terminal_intent"] = "verified"', 1),
     (LEAD_V602_OLD, "        return 60 * 60", 1),
     (POLICY_OLD, POLICY_NEW, 1),
     ("enum LiveContainerVPNRefreshRecoveryPolicy {", HEARTBEAT_RETRY_POLICY + "\n\nenum LiveContainerVPNRefreshRecoveryPolicy {", 1),
@@ -1999,6 +2080,9 @@ def patch_repository(target_dir: Path) -> bool:
     sources = {path: (target_dir / path).read_text(encoding="utf-8") for path in PATCHES}
     if (all(MARKER in text for text in sources.values())
             and HANDLE_V602_NEW in sources[APP_PATH] and COPY_V602_NEW in sources[VIEW_PATH]
+            and HOST_EVIDENCE in sources[SUPPORT_PATH] and HOST_DETAILS in sources[APP_PATH]
+            and 'runRecord["host_embedded_expiration"] = expiration' in sources[APP_PATH]
+            and 'V3RefreshEvidencePolicy.profileEvidence(for: $0, in: manifest)' in sources[APP_PATH]
             and all(callback_edits(source)[1] in sources[APP_PATH] for source in ("bgprocessing", "bgapprefresh"))):
         return False
     if any(MARKER in text for text in sources.values()):

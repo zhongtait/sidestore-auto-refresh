@@ -45,8 +45,10 @@ def refresh_types(shell, support):
             "struct V3RefreshAllAttemptState {", "enum V3RefreshAllFailureDiagnostics {",
             "enum V3RefreshPrerequisiteState:", "enum V3RefreshPrerequisiteKind:",
             "struct V3RefreshPrerequisite:", "enum V3RetryDisposition:", "struct V3OperationFailureDetails {",
+            "enum V3HomeRefreshVerificationPolicy {", "enum LCHostProfileExpiry {",
             "private enum LCCertificatePresentation {",
-            "enum V3AppIdentity:", "struct V3SideStoreApp:", "enum LCAppScope:", "enum LCAppRefreshTarget:",
+            "enum V3AppIdentity:", "struct V3SideStoreApp:", "extension V3SideStoreApp {",
+            "enum LCAppScope:", "enum LCAppRefreshTarget:",
         )),
         pinned("LiveContainerSwiftUI/Models/V3SignInReport.swift"),
         *(declaration(pinned("LiveContainerSwiftUI/Models/V3ConnectionGuide.swift"), signature) for signature in (
@@ -376,6 +378,100 @@ class RefreshDashboardTests(unittest.TestCase):
         self.assertIn("!status.isStale", declaration(shell, "private func requestRefresh(confirmed:"))
         for view in ("func localizedScheduleState(", "private var scheduleSummary:"):
             self.assertIn(".scheduleDescription(", declaration(shell, view))
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_home_uses_only_the_run_verified_host_profile_expiry(self):
+        dashboard.patch_repository(self.root)
+        shell, _, _, _ = self.views()
+        source = self.root / "host_expiry.swift"
+        support = (self.root / launch.SUPPORT_PATH).read_text(encoding="utf-8")
+        source.write_text("import Foundation\nimport CoreFoundation\n" +
+            dashboard.region(support, "public struct CombinedRefreshTargetPlan:", "enum V3SharedAppGroup {") + "\n" +
+            "\n".join(declaration(shell, signature) for signature in (
+                "enum V3RefreshAllTerminalEvidencePolicy {", "enum V3HomeRefreshVerificationPolicy {",
+                "enum V3AppIdentity:", "struct V3SideStoreApp:", "extension V3SideStoreApp {",
+                "enum LCHostProfileExpiry {")) + r'''
+
+func instant(_ value: String) -> Date {
+    ISO8601DateFormatter().date(from: value)!
+}
+
+@main struct HostExpiryTest {
+    static func main() {
+        let hostID = V3HostProfileRenewalProof.originalHostID
+        let runID = UUID().uuidString
+        let baseline = instant("2027-01-08T14:50:48Z")
+        let issued = instant("2027-01-01T20:01:00Z")
+        let verifiedAt = instant("2027-01-01T20:01:03Z")
+        let expiry = instant("2027-01-08T20:01:00Z")
+        let row: [String: Any] = ["identifier": "host-row", "bundleID": hostID,
+            "name": "LiveContainer", "version": "6.0.2", "certificateStatus": "valid",
+            "isActive": true, "hasUpdate": false, "isHost": true,
+            "expirationDate": baseline, "refreshedDate": issued]
+        let app = V3SideStoreApp(row)!
+        let entry: [String: Any] = ["bundle_id": hostID, "success": true,
+            "previous_expiration_date": baseline, "expiration_date": expiry, "refreshed_date": issued,
+            "verification": ["version": 1, "mutationDispatched": true,
+                "installAcknowledged": true, "profileStore": "matched",
+                "renewal": "extended", "certificate": "valid"]]
+        let manifest: [String: Any] = ["version": 2, "schema": "LiveContainerRefreshManifestV2",
+            "run_id": runID, "date": verifiedAt, "requested_ids": [hostID],
+            "expected_ids": [hostID], "skipped_ids": [String](), "results": [entry]]
+        let summary: [String: Any] = ["version": 2, "schema": "LiveContainerRefreshManifestSummaryV2",
+            "run_id": runID, "verified": true, "expected_count": 1, "result_count": 1,
+            "failed_count": 0, "evidence_version": 1, "renewal_outcome": "renewed",
+            "renewed_count": 1, "acknowledged_count": 1, "skipped_count": 0, "requested_count": 1]
+        let record: [String: Any] = ["run_id": runID, "state": "completed",
+            "terminal_intent": "verified", "health": "REFRESH_SUCCEEDED", "manifest_run_id": runID,
+            "manifest_summary": summary, "host_embedded_expiration": baseline]
+        let ledger: [String: Any] = [runID: record]
+        let resolved = LCHostProfileExpiry.resolving([app], manifest: manifest, ledger: ledger,
+            activeRunID: nil, hostHandoffPending: false, uncertainMutationRunID: nil,
+            identityStable: true, recoveryHold: false)
+        precondition(resolved[0].lcVerifiedProfileExpiry == expiry)
+        precondition(resolved[0].expirationDate == baseline)
+
+        func unchanged(_ candidate: V3SideStoreApp, manifest value: [String: Any]? = manifest,
+                       active: String? = nil, handoff: Bool = false,
+                       uncertain: String? = nil, stable: Bool = true, recovery: Bool = false,
+                       records: [String: Any] = ledger) -> Bool {
+            LCHostProfileExpiry.resolving([candidate], manifest: value, ledger: records,
+                activeRunID: active, hostHandoffPending: handoff,
+                uncertainMutationRunID: uncertain, identityStable: stable,
+                recoveryHold: recovery)[0].lcVerifiedProfileExpiry == nil
+        }
+        precondition(unchanged(app, active: runID))
+        precondition(unchanged(app, handoff: true))
+        precondition(unchanged(app, uncertain: runID))
+        precondition(unchanged(app, stable: false))
+        precondition(unchanged(app, recovery: true))
+        var missingBaseline = record
+        missingBaseline.removeValue(forKey: "host_embedded_expiration")
+        precondition(unchanged(app, records: [runID: missingBaseline]))
+        var staleRow = row
+        staleRow["refreshedDate"] = issued.addingTimeInterval(1)
+        let staleApp = V3SideStoreApp(staleRow)!
+        precondition(unchanged(staleApp))
+        var replacementRow = row
+        replacementRow["expirationDate"] = baseline.addingTimeInterval(60)
+        let replacement = V3SideStoreApp(replacementRow)!
+        precondition(unchanged(replacement))
+
+        // A longer-lived extension cannot make an unchanged host profile look renewed.
+        var unchangedHost = entry
+        unchangedHost["expiration_date"] = baseline
+        unchangedHost["verification"] = ["version": 1, "mutationDispatched": true,
+            "installAcknowledged": true, "profileStore": "matched",
+            "renewal": "extended", "certificate": "valid"]
+        var falsePositive = manifest
+        falsePositive["results"] = [unchangedHost]
+        precondition(unchanged(app, manifest: falsePositive))
+    }
+}
+''', encoding="utf-8")
+        binary = self.root / "host_expiry"
+        subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)], check=True, timeout=120)
+        subprocess.run([str(binary)], check=True, timeout=30)
 
     def test_guide_uses_current_menu_names_and_links(self):
         root = Path(__file__).resolve().parents[1]
@@ -844,6 +940,8 @@ struct V3SideStoreApp {
     let isActive: Bool
     let expirationDate: Date?
     var bundleID = "com.example.app"
+    var refreshedDate: Date? = nil
+    var lcVerifiedProfileExpiry: Date? = nil
 }
 enum V3SharedRefreshStore { static var isAvailable = true }
 

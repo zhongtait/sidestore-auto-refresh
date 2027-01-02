@@ -15,6 +15,54 @@ extension V3SideStoreApp {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? bundleID : trimmed
     }
+
+    var lcDisplayExpiry: Date? { lcVerifiedProfileExpiry ?? expirationDate }
+}
+
+// Show a renewed host profile after SideStore rebuilds its cached expiry from
+// the install-time bundle profile. The override is scoped to one completed,
+// verified run and the exact profile creation date saved by SideStore.
+enum LCHostProfileExpiry {
+    static func resolving(_ apps: [V3SideStoreApp], manifest: [String: Any]?,
+                          ledger: [String: Any], activeRunID: String?,
+                          hostHandoffPending: Bool, uncertainMutationRunID: String?,
+                          identityStable: Bool, recoveryHold: Bool) -> [V3SideStoreApp] {
+        guard identityStable, !recoveryHold, !hostHandoffPending,
+              uncertainMutationRunID?.isEmpty != false,
+              let manifest, let runID = manifest["run_id"] as? String,
+              V3HomeRefreshVerificationPolicy.isVerified(manifest: manifest, ledger: ledger,
+                  activeRunID: activeRunID, hostHandoffPending: hostHandoffPending,
+                  uncertainMutationRunID: uncertainMutationRunID),
+              manifest["host_handoff"] as? Bool != true,
+              let record = ledger[runID] as? [String: Any],
+              let baseline = record["host_embedded_expiration"] as? Date,
+              valid(baseline),
+              let results = manifest["results"] as? [[String: Any]] else { return apps }
+        let hosts = apps.indices.filter {
+            apps[$0].bundleID == V3HostProfileRenewalProof.originalHostID
+        }
+        guard hosts.count == 1, apps[hosts[0]].isHost, apps[hosts[0]].isActive else { return apps }
+        let matchingResults = results.filter {
+            $0["bundle_id"] as? String == V3HostProfileRenewalProof.originalHostID &&
+                $0["success"] as? Bool == true
+        }
+        guard matchingResults.count == 1, let entry = matchingResults.first,
+              V3RefreshEvidencePolicy.profileEvidence(for: entry, in: manifest)?.isRenewed == true,
+              let issued = entry["refreshed_date"] as? Date, valid(issued),
+              let expiry = entry["expiration_date"] as? Date, valid(expiry), expiry > issued,
+              let manifestDate = manifest["date"] as? Date, valid(manifestDate),
+              issued <= manifestDate, expiry > manifestDate else { return apps }
+        var resolved = apps
+        let index = hosts[0]
+        guard resolved[index].expirationDate == baseline,
+              resolved[index].refreshedDate == issued else { return apps }
+        resolved[index].lcVerifiedProfileExpiry = expiry
+        return resolved
+    }
+
+    private static func valid(_ date: Date) -> Bool {
+        date.timeIntervalSinceReferenceDate.isFinite && date > .distantPast && date < .distantFuture
+    }
 }
 
 // Small dates and status labels need more contrast than secondary gray on a
@@ -62,7 +110,7 @@ enum LCAppValidity: Equatable {
     case inactive, unknown, expired, remaining(TimeInterval)
 
     static func expiration(of app: V3SideStoreApp, stale: Bool) -> Date? {
-        guard !stale, app.isActive, let date = app.expirationDate,
+        guard !stale, app.isActive, let date = app.lcDisplayExpiry,
               date.timeIntervalSinceReferenceDate.isFinite, date > .distantPast, date < .distantFuture else { return nil }
         return date
     }
@@ -140,6 +188,7 @@ struct LCAppExpiryInfo: View {
     @EnvironmentObject private var status: V3SideStoreStatusStore
     let expiration: Date
     let language: V3AppLanguage
+    var embeddedExpiry: Date? = nil
 
     var body: some View {
         TimelineView(.everyMinute) { tick in
@@ -161,8 +210,20 @@ struct LCAppExpiryInfo: View {
                         }
                     }
                     .foregroundColor(.primary).font(.body.weight(.medium).monospacedDigit())
-                    Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language)))
-                        .font(.subheadline).modifier(LCDetailText())
+                    if let embeddedExpiry {
+                        Text(verbatim: language.verifiedProfileExpiry)
+                            .font(.subheadline.weight(.medium)).modifier(LCDetailText())
+                        Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language)))
+                            .font(.subheadline).modifier(LCDetailText())
+                        if embeddedExpiry != expiration {
+                            Text(verbatim: language.installedPackageProfileExpiry(
+                                LCAppValidity.dateText(embeddedExpiry, language: language)))
+                                .font(.footnote).modifier(LCDetailText())
+                        }
+                    } else {
+                        Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language)))
+                            .font(.subheadline).modifier(LCDetailText())
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
@@ -261,7 +322,7 @@ private struct LCSideloadedCard: View {
 
     private var expiration: Date? {
         guard validity != .unknown, validity != .inactive else { return nil }
-        return app.expirationDate
+        return app.lcDisplayExpiry
     }
 
     var body: some View {
@@ -324,6 +385,9 @@ private struct LCSideloadedCard: View {
                         }
                     }
                     if let expiration {
+                        if app.lcVerifiedProfileExpiry != nil {
+                            Text(verbatim: language.verifiedProfileExpiry).font(.caption).modifier(LCDetailText())
+                        }
                         Text(verbatim: V3Localization.date(expiration, date: .numeric, time: .shortened, language: language))
                             .font(.footnote).modifier(LCDetailText())
                             .accessibilityLabel(Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiration, language: language))))

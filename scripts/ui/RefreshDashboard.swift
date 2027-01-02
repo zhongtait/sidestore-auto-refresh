@@ -158,8 +158,18 @@ private struct LCExpiryHeadline: View {
                         }
                         countdown(validity, language: language)
                     }
+                    if let embedded = expiry.app.lcVerifiedProfileExpiry,
+                       expiry.app.expirationDate != embedded {
+                        Text(verbatim: language.verifiedProfileExpiry).font(.footnote).modifier(LCDetailText())
+                    }
                     Text(verbatim: language.shortExpiry(LCAppValidity.dateText(expiry.date, language: language)))
                         .font(.subheadline).modifier(LCDetailText())
+                    if let embedded = expiry.app.lcVerifiedProfileExpiry,
+                       expiry.app.expirationDate != embedded {
+                        Text(verbatim: language.installedPackageProfileExpiry(
+                            LCAppValidity.dateText(expiry.app.expirationDate ?? embedded, language: language)))
+                            .font(.caption).modifier(LCDetailText())
+                    }
                 }
                 .multilineTextAlignment(.center)
                 .lineLimit(nil)

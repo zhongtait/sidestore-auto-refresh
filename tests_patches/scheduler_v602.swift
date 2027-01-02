@@ -166,10 +166,90 @@ extension LiveContainerAutoRefreshScheduler {
         precondition(!compactWorkIsDue(now: tomorrow.addingTimeInterval(3600)))
     }
 
+    // SideStore's "extended" compares the minimum across the main app and
+    // its extensions. A formerly shorter-lived extension can move that
+    // minimum forward even when the LiveContainer profile did not advance.
+    private static func checkHostRenewal() async {
+        typealias Bridge = LiveContainerRefreshBridge
+        let host = V3HostProfileRenewalProof.originalHostID
+        let previous = Date().addingTimeInterval(6 * 86400)
+        let lastSuccess = Date().addingTimeInterval(-36 * 3600)
+        for (next, expected) in [(previous, "installedUnchanged"),
+                                 (previous.addingTimeInterval(-60), "verificationFailed"),
+                                 (nil, "acknowledgedUnverified"),
+                                 (previous.addingTimeInterval(5 * 3600), "verified")] as [(Date?, String)] {
+            setup(targetIn: -30)
+            defaults.set(lastSuccess, forKey: lastSuccessfulKey)
+            Bridge.after = {
+                let id = activeRun!.uuidString
+                var row = Bridge.successfulResult(host)
+                row["previous_expiration_date"] = previous
+                row["expiration_date"] = next
+                row["refreshed_date"] = Date()
+                defaults.set(["version": 2, "schema": "LiveContainerRefreshManifestV2",
+                    "run_id": id, "date": Date(), "requested_ids": [host], "expected_ids": [host],
+                    "skipped_ids": [String](), "results": [row]], forKey: verificationKey)
+            }
+            let task = BGProcessingTask()
+            handle(task, source: "bgprocessing")
+            await spin(until: { !task.completions.isEmpty }, "host result did not settle")
+            let verified = expected == "verified"
+            let history = defaults.array(forKey: historyKey) as! [[String: String]]
+            precondition(history.first?["result"] == expected, "Host result should be \(expected)")
+            precondition(task.completions == [verified] && Bridge.calls == 1)
+            let stored = defaults.object(forKey: lastSuccessfulKey) as! Date
+            precondition(verified ? stored > lastSuccess : stored == lastSuccess)
+            let details = history.first!["technical"]!
+            precondition(details.contains("host_previous_recorded_expiration=\(stamp(previous))"))
+            precondition(details.contains("host_expiration=\(next.map(stamp) ?? "not_recorded")"))
+            precondition(details.contains("aggregate_renewal=extended"))
+            precondition(details.contains("host_renewal=extended") == verified)
+            precondition(!details.contains(host))
+            let record = runLedger().values.first!
+            precondition(record["state"] as? String == (verified ? "completed" : "failed"))
+            let summary = record["manifest_summary"] as! [String: Any]
+            precondition(summary["verified"] as? Bool == verified)
+            precondition(summary["renewed_count"] as? Int == (verified ? 1 : 0))
+            precondition(summary["profile_store_verified_count"] as? Int == (verified ? 1 : 0))
+            let targets = summary["target_diagnostics"] as! [[String: Any]]
+            precondition((targets.first?["renewal"] as? String == "extended") == verified)
+            precondition(defaults.object(forKey: nextRetryKey) == nil)
+        }
+        // A genuinely replaced host uses its own installed-bundle readback.
+        // An aggregate-only result must not take its place during recovery.
+        let id = UUID().uuidString
+        let now = Date()
+        var row = Bridge.successfulResult(host)
+        row["previous_expiration_date"] = previous
+        row["expiration_date"] = previous.addingTimeInterval(60)
+        var manifest: [String: Any] = ["version": 2, "schema": "LiveContainerRefreshManifestV2",
+            "run_id": id, "date": now, "host_handoff": true, "requested_ids": [host],
+            "expected_ids": [host], "skipped_ids": [String](), "results": [row]]
+        precondition(!V3RefreshEvidencePolicy.outcome(manifest, runID: id).isVerified)
+        manifest["host_profile_verification"] = ["version": 1, "run_id": id, "bundle_id": host,
+            "previous_expiration": previous, "observed_expiration": previous.addingTimeInterval(60), "observed_at": now]
+        precondition(V3RefreshEvidencePolicy.outcome(manifest, runID: id) == .hostProfileAdvanced)
+        precondition(hostProfileDetails(manifest, runID: id)?.contains("host_source=installed_bundle") == true)
+        precondition(hostProfileDetails(manifest, runID: UUID().uuidString) == nil)
+        manifest.removeValue(forKey: "host_profile_verification")
+        manifest["host_handoff"] = false
+        row.removeValue(forKey: "previous_expiration_date")
+        manifest["results"] = [row]
+        precondition(V3RefreshEvidencePolicy.outcome(manifest, runID: id) == .acknowledgedUnverified)
+        row["previous_expiration_date"] = now.addingTimeInterval(-120)
+        row["expiration_date"] = now.addingTimeInterval(-60)
+        manifest["results"] = [row]
+        precondition(!V3RefreshEvidencePolicy.outcome(manifest, runID: id).isVerified)
+        row["expiration_date"] = Date.distantFuture
+        manifest["results"] = [row]
+        precondition(!V3RefreshEvidencePolicy.outcome(manifest, runID: id).isVerified)
+    }
+
     static func scenarios() async {
         typealias Bridge = LiveContainerRefreshBridge
         typealias Network = LiveContainerNetworkPreflight
         await reportedWindows()
+        await checkHostRenewal()
         // iOS may expire either grant before the queued execute() can start.
         // The receipt must survive, without a claim or a false refresh result.
         for source in ["bgprocessing", "bgapprefresh"] {

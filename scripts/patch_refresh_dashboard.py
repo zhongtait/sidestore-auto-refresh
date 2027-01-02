@@ -105,6 +105,25 @@ def patch_shell(shell: str, home: str) -> str:
     shell = replace(shell, home, dashboard.rstrip() + "\n")
     installed = region(shell, "struct V3InstalledAppsSection: View {", "struct V3InstalledAppIcon: View {")
     shell = replace(shell, installed, APP_LIBRARY.read_text(encoding="utf-8") + "\n")
+    shell = replace(shell, "    let expirationDate: Date?\n    let openURL: URL?",
+                    "    let expirationDate: Date?\n    let refreshedDate: Date?\n"
+                    "    var lcVerifiedProfileExpiry: Date?\n    let openURL: URL?")
+    shell = replace(shell, '        expirationDate = row["expirationDate"] as? Date\n',
+                    '        expirationDate = row["expirationDate"] as? Date\n'
+                    '        refreshedDate = row["refreshedDate"] as? Date\n'
+                    '        lcVerifiedProfileExpiry = nil\n')
+    shell = replace(shell,
+        '        installedApps = (snapshot["installedApps"] as? [[String: Any]] ?? []).compactMap(V3SideStoreApp.init)',
+        '''        let refreshDefaults = V3SharedRefreshStore.defaults
+        installedApps = LCHostProfileExpiry.resolving(
+            (snapshot["installedApps"] as? [[String: Any]] ?? []).compactMap(V3SideStoreApp.init),
+            manifest: refreshDefaults.dictionary(forKey: "liveContainerAutoRefreshVerification"),
+            ledger: refreshDefaults.dictionary(forKey: "liveContainerAutoRefreshRunLedger") ?? [:],
+            activeRunID: refreshDefaults.string(forKey: "liveContainerAutoRefreshActiveRunID"),
+            hostHandoffPending: refreshDefaults.bool(forKey: "liveContainerAutoRefreshHostHandoff"),
+            uncertainMutationRunID: refreshDefaults.string(forKey: "liveContainerAutoRefreshUncertainMutationRunID"),
+            identityStable: V3ServiceBridge.strictBool(snapshot["identityStable"]) == true,
+            recoveryHold: V3ServiceBridge.strictBool(snapshot["recoveryHold"]) == true)''')
     icon = '''                        Image(systemName: "app.fill")
                             .font(.system(size: 48))
                             .foregroundColor(.accentColor)'''
@@ -128,7 +147,8 @@ def patch_shell(shell: str, home: str) -> str:
                         '                }\n                Section("Actions")')
     shell = replace(shell, expiration, '''                    if let expiration = LCAppValidity.expiration(of: app, stale: status.isStale) {
                         Label {
-                            LCAppExpiryInfo(expiration: expiration, language: .resolve(dateLocale.identifier))
+                            LCAppExpiryInfo(expiration: expiration, language: .resolve(dateLocale.identifier),
+                                embeddedExpiry: app.lcVerifiedProfileExpiry == nil ? nil : app.expirationDate)
                         } icon: { Image(systemName: "calendar.badge.clock") }
                     } else if app.isActive {
                         Label {
@@ -324,7 +344,8 @@ def patch_expiry_labels(shell: str) -> str:
                             Text(verbatim: language.hostBadge + " · " + app.lcDisplayName)
                             V3LocalizedText(app.certificateStatus.capitalized).foregroundColor(.secondary)
                             if let expiration = LCAppValidity.expiration(of: app, stale: status.isStale) {
-                                LCAppExpiryInfo(expiration: expiration, language: language).font(.footnote)
+                                LCAppExpiryInfo(expiration: expiration, language: language,
+                                    embeddedExpiry: app.lcVerifiedProfileExpiry == nil ? nil : app.expirationDate).font(.footnote)
                             }
                         }
                         .fixedSize(horizontal: false, vertical: true)
@@ -1031,6 +1052,8 @@ def patch_repository(target_dir: Path) -> bool:
         if (all(text.count(MARKER) == 1 for text in sources.values()) and "LC_SETTINGS_HUB_V4" in sources[SETTINGS]
                 and "if refresh.showsVerifiedSuccess && !activity.uncertain {" in sources[SHELL]
                 and APP_LIBRARY.read_text(encoding="utf-8") in sources[SHELL]
+                and "var lcVerifiedProfileExpiry: Date?" in sources[SHELL]
+                and "LCHostProfileExpiry.resolving(" in sources[SHELL]
                 and '"missed_window": "Refresh Deadline Missed"' in sources[REFRESH]
                 and "Text(verbatim: app.lcDisplayName)" in sources[REFRESH]):
             return False

@@ -156,6 +156,14 @@ extension V3AppLanguage {
         default: return V3Localization.format("Expires %@", date, language: self)
         }
     }
+    var verifiedProfileExpiry: String {
+        copy("Verified profile expiry", "已验证的描述文件到期", "已驗證的描述檔到期",
+             "תוקף הפרופיל המאומת", "Срок действия проверенного профиля")
+    }
+    func installedPackageProfileExpiry(_ date: String) -> String {
+        copy("IPA profile expires %@", "安装包内描述文件到期 %@", "安裝包內描述檔到期 %@",
+             "תוקף הפרופיל בחבילת ההתקנה %@", "Срок профиля в IPA %@").replacingOccurrences(of: "%@", with: date)
+    }
     func skippedRefresh(_ count: Int) -> String {
         copy("Refresh verified for the apps attempted. Skipped \(count) running apps.",
              "已刷新并验证，其余 \(count) 个应用正在运行，已跳过。",
